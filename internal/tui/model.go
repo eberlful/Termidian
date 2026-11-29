@@ -12,16 +12,19 @@ import (
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/eberlful/Termidian/internal/index"
 	"github.com/eberlful/Termidian/internal/vault"
+	"github.com/eberlful/Termidian/internal/watcher"
 )
 
 type command struct{ label, action string }
 
-var commands = []command{{"Datei öffnen", "open"}, {"Neue Notiz", "new"}, {"Neuer Ordner", "mkdir"}, {"Notiz umbenennen", "rename"}, {"Notiz bearbeiten", "edit"}, {"Externer Editor", "external"}, {"Speichern", "save"}, {"Speichern unter anderem Namen", "saveas"}, {"Leseansicht", "read"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
+var commands = []command{{"Externe Version laden", "reload"}, {"Volltext suchen", "full"}, {"Links anzeigen", "links"}, {"Backlinks anzeigen", "backlinks"}, {"Datei öffnen", "open"}, {"Neue Notiz", "new"}, {"Neuer Ordner", "mkdir"}, {"Notiz umbenennen", "rename"}, {"Notiz bearbeiten", "edit"}, {"Externer Editor", "external"}, {"Speichern", "save"}, {"Speichern unter anderem Namen", "saveas"}, {"Leseansicht", "read"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
 
 type listMsg struct {
 	id    uint64
 	files []string
+	docs  []index.Document
 	err   error
 }
 type loadMsg struct {
@@ -61,6 +64,13 @@ type Model struct {
 	files, results                               []string
 	active, pending, status                      string
 	loadID, searchID, listID                     uint64
+	watch                                        *watcher.Watcher
+	watchStarted                                 bool
+	docs                                         []index.Document
+	panel, missing, conflict                     string
+	items                                        []item
+	changes                                      map[string]bool
+	refreshBusy                                  bool
 }
 
 func New(v ...*vault.Vault) Model {
@@ -76,12 +86,20 @@ func New(v ...*vault.Vault) Model {
 	}
 	return m
 }
+func (m Model) WithWatcher(w *watcher.Watcher) Model { m.watch = w; return m }
 func (m Model) Init() tea.Cmd {
 	if m.vault == nil {
 		return nil
 	}
 	v := m.vault
-	return func() tea.Msg { files, err := v.List(); return listMsg{id: 0, files: files, err: err} }
+	return func() tea.Msg {
+		files, err := v.List()
+		docs, indexErr := initialDocs(v, files)
+		if err == nil {
+			err = indexErr
+		}
+		return listMsg{id: 0, files: files, docs: docs, err: err}
+	}
 }
 func (m Model) matches() []command {
 	var r []command
@@ -269,7 +287,7 @@ func (m *Model) createPath() tea.Cmd {
 		var moved bool
 		var next vault.Version
 		switch kind {
-		case "new":
+		case "new", "missing":
 			err = v.CreateNote(path)
 		case "mkdir":
 			err = v.CreateDir(path)
@@ -285,10 +303,16 @@ func (m *Model) createPath() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case listMsg:
+		var watchCmd tea.Cmd
+		if m.watch != nil && !m.watchStarted {
+			m.watchStarted = true
+			watchCmd = waitWatcher(m.watch)
+		}
 		if msg.id != m.listID {
-			return m, nil
+			return m, watchCmd
 		}
 		m.files = msg.files
+		m.docs = msg.docs
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		} else if len(m.files) == 0 {
@@ -297,22 +321,54 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("%d Notizen", len(m.files))
 		}
 		if m.search {
-			return m, m.startSearch()
+			return m, tea.Batch(watchCmd, m.startSearch())
 		}
+		if m.panel == "full" {
+			return m, tea.Batch(watchCmd, m.fullSearch())
+		}
+		return m, watchCmd
+	case watchMsg:
+		if !msg.ok {
+			m.status = "Dateiüberwachung beendet"
+			return m, nil
+		}
+		if msg.batch.Err != nil {
+			m.status = "Dateiüberwachung: " + msg.batch.Err.Error()
+		}
+		return m, tea.Batch(waitWatcher(m.watch), m.queueRefresh(msg.batch.Paths))
+	case refreshMsg:
+		return m, m.onRefresh(msg)
+	case fullMsg:
+		if msg.id == m.searchID && m.panel == "full" {
+			m.items = nil
+			for _, h := range msg.hits {
+				label := h.Path
+				if h.Line > 0 {
+					label = fmt.Sprintf("%s:%d: %s", h.Path, h.Line, h.Snippet)
+				}
+				m.items = append(m.items, item{label, h.Path})
+			}
+			m.selected = 0
+		}
+		return m, nil
 	case createMsg:
 		m.creating = false
 		if msg.id != m.listID {
 			return m, nil
 		}
-		m.files = msg.files
+		if msg.listErr == nil {
+			m.files = msg.files
+		}
 		if m.treeSelected >= len(m.files) {
 			m.treeSelected = max(0, len(m.files)-1)
 		}
 		if msg.kind == "rename" && msg.moved {
 			m.active = msg.path
+			m.conflict = ""
 		}
 		if msg.kind == "saveas" && msg.err == nil {
 			m.active, m.raw, m.version = msg.path, msg.content, msg.version
+			m.conflict = ""
 		}
 		if msg.err != nil {
 			m.status = "Aktion fehlgeschlagen: " + msg.err.Error()
@@ -325,6 +381,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.listErr != nil {
 			m.status += " · " + msg.listErr.Error()
 		}
+		if msg.kind == "missing" && msg.err == nil {
+			return m, tea.Batch(m.queueRefresh([]string{"."}), m.request("open:"+msg.path))
+		}
+		return m, m.queueRefresh([]string{"."})
 	case loadMsg:
 		if msg.id != m.loadID {
 			return m, nil
@@ -332,13 +392,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pending = ""
 		if msg.err != nil {
 			m.status = fmt.Sprintf("%s: %v", msg.path, msg.err)
-			return m, nil
+			return m, m.queueRefresh(nil)
 		}
 		m.active = msg.path
+		m.conflict = ""
 		m.raw, m.version = msg.raw, msg.version
 		m.viewport.SetContent(msg.content)
 		m.viewport.GotoTop()
 		m.status = "Geöffnet: " + msg.path
+		if m.panel == "links" {
+			m.showLinks()
+		}
+		return m, m.queueRefresh(nil)
 	case externalPreparedMsg:
 		if msg.err != nil {
 			m.external = false
@@ -347,7 +412,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.status += " · Kopie: " + msg.dir
 				m.recovery = msg.dir
 			}
-			return m, nil
+			return m, m.queueRefresh(nil)
 		}
 		return m, executeExternal(msg)
 	case externalExitedMsg:
@@ -355,7 +420,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.external = false
 			m.status = "Externer Editor fehlgeschlagen: " + msg.err.Error() + " · Kopie: " + msg.prepared.path
 			m.recovery = msg.prepared.path
-			return m, nil
+			return m, m.queueRefresh(nil)
 		}
 		return m, readExternal(msg.prepared)
 	case externalReadMsg:
@@ -363,7 +428,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = "Editor-Datei nicht lesbar: " + msg.err.Error() + " · Kopie: " + msg.prepared.dir
 			m.recovery = msg.prepared.dir
-			return m, nil
+			return m, m.queueRefresh(nil)
 		}
 		// Test using a separate textarea before replacing any existing local text.
 		candidate := textarea.New()
@@ -375,14 +440,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if candidate.Value() != msg.content {
 			m.status = "Editor-Ergebnis nicht verlustfrei darstellbar · Kopie: " + msg.prepared.path
 			m.recovery = msg.prepared.path
-			return m, nil
+			return m, m.queueRefresh(nil)
 		}
 		m.editor = candidate
 		m.editing = true
 		m.focus = 1
 		m.raw, m.version = msg.prepared.original, msg.prepared.version
 		m.status = "Externer Editor beendet · lokale Fassung prüfen und speichern"
-		return m, tea.Batch(m.editor.Focus(), cleanupExternal(msg.prepared.dir))
+		return m, tea.Batch(m.editor.Focus(), cleanupExternal(msg.prepared.dir), m.queueRefresh([]string{filepath.ToSlash(m.active)}))
 	case cleanupMsg:
 		if msg.err != nil {
 			m.status = "Temporäre Kopie nicht entfernt: " + msg.path + ": " + msg.err.Error()
@@ -392,15 +457,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = "Speichern fehlgeschlagen: " + msg.err.Error()
 			m.afterSave = ""
-			return m, nil
+			return m, m.queueRefresh(nil)
 		}
 		m.raw, m.version = msg.content, msg.version
+		m.conflict = ""
 		m.status = "Gespeichert: " + m.active
 		if m.afterSave != "" {
 			action := m.afterSave
 			m.afterSave = ""
-			return m, m.transition(action)
+			if action == "quit" {
+				return m, m.transition(action)
+			}
+			return m, tea.Batch(m.transition(action), m.queueRefresh([]string{filepath.ToSlash(m.active)}))
 		}
+		return m, m.queueRefresh([]string{filepath.ToSlash(m.active)})
 	case searchMsg:
 		if msg.id == m.searchID && m.search {
 			m.results = msg.files
@@ -433,18 +503,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.missing != "" {
+			switch msg.String() {
+			case "j", "J", "y", "Y":
+				m.input.SetValue(m.missing)
+				if m.input.Value() != m.missing {
+					m.status = "Linkziel nicht verlustfrei darstellbar"
+					m.missing = ""
+					return m, nil
+				}
+				m.create = "missing"
+				m.missing = ""
+				return m, m.createPath()
+			case "esc", "n", "N":
+				m.missing = ""
+				m.status = "Anlegen abgebrochen"
+			}
+			return m, nil
+		}
 		if m.dialog != "" {
 			switch msg.String() {
-			case "s":
+			case "s", "S":
 				m.afterSave = m.dialog
 				m.dialog = ""
 				return m, m.save()
-			case "v":
+			case "v", "V":
 				if m.dialog == "rename" {
 					m.editor.SetValue(m.raw)
 				}
 				return m, m.transition(m.dialog)
-			case "esc", "a":
+			case "esc", "a", "A":
 				m.dialog = ""
 				m.status = "Abgebrochen"
 			}
@@ -465,6 +553,43 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(msg)
 			return m, cmd
+		}
+		if m.panel != "" {
+			switch msg.String() {
+			case "esc":
+				m.panel = ""
+				m.searchID++
+				m.input.Blur()
+				return m, nil
+			case "up":
+				if m.selected > 0 {
+					m.selected--
+				}
+				return m, nil
+			case "down":
+				if m.selected+1 < len(m.items) {
+					m.selected++
+				}
+				return m, nil
+			case "enter":
+				if m.selected < len(m.items) {
+					chosen := m.items[m.selected].target
+					if m.panel == "links" {
+						return m, m.follow(chosen)
+					}
+					m.panel = ""
+					m.input.Blur()
+					return m, m.request("open:" + chosen)
+				}
+				return m, nil
+			}
+			if m.panel == "full" {
+				var cmd tea.Cmd
+				m.input, cmd = m.input.Update(msg)
+				m.selected = 0
+				return m, tea.Batch(cmd, m.fullSearch())
+			}
+			return m, nil
 		}
 		if m.palette || m.search {
 			switch msg.String() {
@@ -505,6 +630,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.palette = false
 					m.input.Blur()
 					switch action {
+					case "full":
+						return m, m.beginFullSearch()
+					case "links":
+						if m.active != "" {
+							m.showLinks()
+						}
+						return m, nil
+					case "backlinks":
+						if m.active != "" {
+							m.showBacklinks()
+						}
+						return m, nil
+					case "reload":
+						if m.active != "" {
+							return m, m.request("read")
+						}
+						return m, nil
 					case "quit":
 						return m, m.request("quit")
 					case "new":
@@ -569,6 +711,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.request("read")
 			case "ctrl+o":
 				return m, m.beginSearch()
+			case "ctrl+f":
+				return m, m.beginFullSearch()
 			case "ctrl+n":
 				return m, m.beginCreate("new")
 			case "ctrl+p":
@@ -583,6 +727,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		switch msg.String() {
+		case "ctrl+f":
+			return m, m.beginFullSearch()
+		case "l":
+			if m.focus == 1 && m.active != "" {
+				m.showLinks()
+			}
+		case "b":
+			if m.focus == 1 && m.active != "" {
+				m.showBacklinks()
+			}
 		case "e":
 			if m.focus == 1 {
 				return m, m.beginEdit()
@@ -678,6 +832,9 @@ func (m Model) View() string {
 	}
 	title := lipgloss.NewStyle().Bold(true).Render("Termidian" + name)
 	status := m.status
+	if m.conflict != "" {
+		status = "KONFLIKT: " + m.conflict + " · " + status
+	}
 	if m.editing {
 		if m.dirty() {
 			status = "UNGESPEICHERT · " + status
@@ -692,6 +849,8 @@ func (m Model) View() string {
 	switch {
 	case m.recovery != "":
 		body = lipgloss.NewStyle().Width(m.width).Render("Externer Editor: Wiederherstellungskopie erhalten\n\n" + m.recovery + "\n\nEnter/Esc: Schließen")
+	case m.missing != "":
+		body = "Ziel fehlt: " + m.missing + "\n\nJ: Anlegen · N/Esc: Abbrechen"
 	case m.dialog != "":
 		body = "Ungespeicherte Änderungen\n\nS: Speichern und fortfahren\nV: Verwerfen und fortfahren\nEsc/A: Abbrechen"
 	case m.create != "":
@@ -699,6 +858,25 @@ func (m Model) View() string {
 		if m.create == "rename" {
 			body += "\nEingehende Links werden nicht angepasst."
 		}
+	case m.panel != "":
+		heading := map[string]string{"full": "Volltextsuche (optional #tag)", "links": "Links", "backlinks": "Backlinks", "choices": "Mehrdeutiges Ziel auswählen"}[m.panel]
+		lines := []string{heading}
+		if m.panel == "full" {
+			lines = append(lines, m.input.View())
+		}
+		if len(m.items) == 0 {
+			lines = append(lines, "Keine Treffer")
+		}
+		start := max(0, m.selected-max(0, m.height-6))
+		end := min(len(m.items), start+max(1, m.height-5))
+		for i := start; i < end; i++ {
+			marker := "  "
+			if i == m.selected {
+				marker = "› "
+			}
+			lines = append(lines, marker+m.items[i].label)
+		}
+		body = strings.Join(lines, "\n")
 	case m.palette || m.search:
 		heading := "Befehlspalette"
 		if m.search {
@@ -727,7 +905,7 @@ func (m Model) View() string {
 		}
 		body = strings.Join(lines, "\n")
 	case m.help:
-		body = "Hilfe\n\nCtrl+O  Datei suchen\nCtrl+P  Befehlspalette\nTab     Fokus wechseln\nj/k     Navigieren / scrollen\nEnter   Notiz öffnen\ne       Bearbeiten\nCtrl+S  Speichern (auch über Palette)\nEsc     Leseansicht / Hilfe schließen\nPgUp/PgDn  Seitenweise scrollen\nCtrl+Q  Beenden"
+		body = "Hilfe\n\nCtrl+O  Datei suchen\nCtrl+F  Volltextsuche\nl / b   Links / Backlinks\nCtrl+P  Befehlspalette\nTab     Fokus wechseln\nj/k     Navigieren / scrollen\nEnter   Notiz öffnen\ne       Bearbeiten\nCtrl+S  Speichern (auch über Palette)\nEsc     Leseansicht / Hilfe schließen\nPgUp/PgDn  Seitenweise scrollen\nCtrl+Q  Beenden"
 	default:
 		left := m.tree()
 		leftWidth := m.width

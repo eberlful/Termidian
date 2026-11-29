@@ -274,14 +274,16 @@ Prüfstand: Formatprüfung, Vet, Unit-/Modelltests, Race-Tests und Build unter L
 
 ### Etappe 4 – Vernetzte Notizen
 
-- [ ] Wiki-Link- und Tag-Erkennung implementieren.
-- [ ] Linkauflösung einschließlich mehrdeutiger und fehlender Ziele implementieren.
-- [ ] Links aus der Leseansicht öffnen können.
-- [ ] In-Memory-Index und Backlinks implementieren.
-- [ ] Volltextsuche mit Fundstellen und Tag-Filter ergänzen.
-- [ ] Dateisystem-Watcher mit gebündelten Ereignissen integrieren.
-- [ ] Index, Dateibaum und aktive Ansicht bei externen Änderungen aktualisieren.
-- [ ] Veraltete asynchrone Ergebnisse zuverlässig verwerfen.
+- [x] Wiki-Link- und Tag-Erkennung implementieren.
+- [x] Linkauflösung einschließlich mehrdeutiger und fehlender Ziele implementieren.
+- [x] Links aus der Leseansicht öffnen können.
+- [x] In-Memory-Index und Backlinks implementieren.
+- [x] Volltextsuche mit Fundstellen und Tag-Filter ergänzen.
+- [x] Dateisystem-Watcher mit gebündelten Ereignissen integrieren.
+- [x] Index, Dateibaum und aktive Ansicht bei externen Änderungen aktualisieren.
+- [x] Veraltete asynchrone Ergebnisse zuverlässig verwerfen.
+
+Prüfstand: Parser-, Index-, Modell- und Watcher-Tests einschließlich atomarer Ersetzung, externer Änderung und Löschung auf Linux AMD64; Formatprüfung, Vet, Tests, Race-Tests und Builds geprüft. PTY-Smoke-Test für Linknavigation, Suche, externen Konflikt und Terminalwiederherstellung auf Linux AMD64. macOS und ARM64 wurden nur gebaut, nicht nativ ausgeführt. Pfadlose Ziele gleichen Dateinamen im gesamten Vault ab; pfadbasierte Ziele werden relativ zum Vault-Wurzelordner aufgelöst. Die Auflösung ist groß-/kleinschreibungssensitiv und liefert alle Treffer; Überschriftenlinks werden nicht aufgelöst.
 
 **Abnahme:** Verknüpfte Notizen können navigiert werden. Backlinks und Suchergebnisse aktualisieren sich nach lokalen und externen Änderungen. Codebeispiele erzeugen keine falschen Wiki-Links.
 

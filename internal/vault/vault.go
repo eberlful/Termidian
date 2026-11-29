@@ -15,6 +15,7 @@ import (
 type Vault struct {
 	root    *os.File
 	name    string
+	path    string
 	ignored map[string]bool
 }
 
@@ -38,7 +39,7 @@ func Open(path string, ignored []string) (*Vault, error) {
 		root.Close()
 		return nil, err
 	}
-	v := &Vault{root: root, name: filepath.Base(abs), ignored: map[string]bool{}}
+	v := &Vault{root: root, name: filepath.Base(abs), path: abs, ignored: map[string]bool{}}
 	for _, s := range ignored {
 		v.ignored[s] = true
 	}
@@ -46,6 +47,7 @@ func Open(path string, ignored []string) (*Vault, error) {
 }
 func (v *Vault) Close() error                 { return v.root.Close() }
 func (v *Vault) Name() string                 { return v.name }
+func (v *Vault) Path() string                 { return v.path }
 func (v *Vault) ignoredName(name string) bool { return strings.HasPrefix(name, ".") || v.ignored[name] }
 
 // open opens every component relative to the anchored directory descriptor.

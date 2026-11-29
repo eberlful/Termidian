@@ -1,0 +1,257 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/eberlful/Termidian/internal/index"
+	"github.com/eberlful/Termidian/internal/markdown"
+	"github.com/eberlful/Termidian/internal/vault"
+	"github.com/eberlful/Termidian/internal/watcher"
+)
+
+type item struct{ label, target string }
+type fullMsg struct {
+	id   uint64
+	hits []index.Hit
+}
+type watchMsg struct {
+	batch watcher.Batch
+	ok    bool
+}
+type refreshMsg struct {
+	docs          []index.Document
+	files         []string
+	err           error
+	active        string
+	base, version vault.Version
+	data          []byte
+	activeErr     error
+	activeChecked bool
+	scanOK        bool
+}
+
+func waitWatcher(w *watcher.Watcher) tea.Cmd {
+	return func() tea.Msg { batch, ok := <-w.Events(); return watchMsg{batch, ok} }
+}
+func indexed(name string, data []byte) index.Document {
+	p := markdown.Parse(data)
+	return index.Document{Path: filepath.ToSlash(name), Content: string(data), Links: p.Links, Tags: p.Tags}
+}
+func initialDocs(v *vault.Vault, files []string) ([]index.Document, error) {
+	var docs []index.Document
+	var errors []string
+	for _, f := range files {
+		data, err := v.Read(f)
+		if err != nil {
+			errors = append(errors, fmt.Sprintf("%s: %v", f, err))
+			continue
+		}
+		docs = append(docs, indexed(f, data))
+	}
+	if len(errors) > 0 {
+		return docs, fmt.Errorf("Notizen nicht lesbar: %s", strings.Join(errors, "; "))
+	}
+	return docs, nil
+}
+func (m *Model) queueRefresh(paths []string) tea.Cmd {
+	if m.changes == nil {
+		m.changes = map[string]bool{}
+	}
+	for _, p := range paths {
+		m.changes[filepath.ToSlash(p)] = true
+	}
+	if len(m.changes) == 0 || m.refreshBusy || m.saving || m.creating || m.external || m.pending != "" || m.vault == nil {
+		return nil
+	}
+	changed := m.changes
+	m.changes = map[string]bool{}
+	m.refreshBusy = true
+	v, old, active, base := m.vault, m.docs, m.active, m.version
+	return func() tea.Msg {
+		files, err := v.List()
+		result := refreshMsg{files: files, err: err, active: active, base: base}
+		// A failed directory scan is incomplete and must not remove indexed documents.
+		if err != nil {
+			return result
+		}
+		result.scanOK = true
+		previous := make(map[string]index.Document, len(old))
+		for _, doc := range old {
+			previous[doc.Path] = doc
+		}
+		touched := func(name string) bool {
+			for p := range changed {
+				if p == "." || name == p || strings.HasPrefix(name, p+"/") {
+					return true
+				}
+			}
+			return false
+		}
+		for _, name := range files {
+			slash := filepath.ToSlash(name)
+			doc, exists := previous[slash]
+			if !exists || touched(slash) {
+				data, e := v.Read(name)
+				if e != nil {
+					if result.err == nil {
+						result.err = fmt.Errorf("%s: %w", name, e)
+					}
+					if exists {
+						result.docs = append(result.docs, doc)
+					}
+					continue
+				}
+				if !exists || doc.Content != string(data) {
+					doc = indexed(slash, data)
+				}
+			}
+			result.docs = append(result.docs, doc)
+		}
+		if active != "" && touched(filepath.ToSlash(active)) {
+			result.activeChecked = true
+			result.data, result.version, result.activeErr = v.ReadVersion(active)
+		}
+		return result
+	}
+}
+func (m *Model) fullSearch() tea.Cmd {
+	m.searchID++
+	id := m.searchID
+	q := strings.Fields(m.input.Value())
+	var words []string
+	tag := ""
+	for _, word := range q {
+		if strings.HasPrefix(word, "#") && tag == "" {
+			tag = word
+		} else {
+			words = append(words, word)
+		}
+	}
+	docs := m.docs
+	query := strings.Join(words, " ")
+	m.items = nil
+	return func() tea.Msg { return fullMsg{id: id, hits: index.Search(docs, query, tag)} }
+}
+func (m *Model) beginFullSearch() tea.Cmd {
+	m.panel = "full"
+	m.search = false
+	m.palette = false
+	m.help = false
+	m.selected = 0
+	m.input.SetValue("")
+	m.input.Placeholder = "Text und optional #tag"
+	return tea.Batch(m.input.Focus(), m.fullSearch())
+}
+func (m *Model) showLinks() {
+	m.panel = "links"
+	m.selected = 0
+	m.items = nil
+	for _, l := range markdown.Parse([]byte(m.raw)).Links {
+		label := l.Label
+		if l.Embed {
+			label = "! " + label
+		}
+		m.items = append(m.items, item{label + " → " + l.Target, l.Target})
+	}
+}
+func (m *Model) showBacklinks() {
+	m.panel = "backlinks"
+	m.selected = 0
+	m.items = nil
+	for _, p := range index.Backlinks(filepath.ToSlash(m.active), m.docs) {
+		m.items = append(m.items, item{p, p})
+	}
+}
+func (m *Model) follow(target string) tea.Cmd {
+	if strings.Contains(target, "#") {
+		m.status = "Überschriftenlinks werden noch nicht unterstützt"
+		return nil
+	}
+	matches := index.Resolve(target, m.docs)
+	switch len(matches) {
+	case 0:
+		if target == "" || strings.Contains(target, "\\") || strings.HasPrefix(target, "/") || path.Clean(target) != target || target == ".." || strings.HasPrefix(target, "../") {
+			m.status = "Ungültiges Linkziel"
+			return nil
+		}
+		if !strings.EqualFold(path.Ext(target), ".md") {
+			target += ".md"
+		}
+		m.missing = target
+		m.panel = ""
+		return nil
+	case 1:
+		m.panel = ""
+		return m.request("open:" + matches[0])
+	default:
+		m.panel = "choices"
+		m.selected = 0
+		m.items = nil
+		for _, p := range matches {
+			m.items = append(m.items, item{p, p})
+		}
+		return nil
+	}
+}
+func (m *Model) onRefresh(msg refreshMsg) tea.Cmd {
+	m.refreshBusy = false
+	if !msg.scanOK {
+		m.status = "Vault-Aktualisierung: " + msg.err.Error()
+	} else {
+		m.docs = msg.docs
+		m.files = msg.files
+		if m.treeSelected >= len(m.files) {
+			m.treeSelected = max(0, len(m.files)-1)
+		}
+		if msg.err != nil {
+			m.status = "Index: " + msg.err.Error()
+		}
+	}
+	if msg.activeChecked && msg.active != "" && msg.active == m.active && msg.base.Equal(m.version) {
+		if msg.activeErr != nil {
+			if errors.Is(msg.activeErr, os.ErrNotExist) {
+				m.conflict = "Extern gelöscht"
+			} else {
+				m.conflict = "Extern nicht lesbar: " + msg.activeErr.Error()
+			}
+		} else if msg.version.Equal(m.version) {
+			m.conflict = ""
+		} else if m.dirty() || m.saving || m.external || m.creating {
+			m.conflict = "Extern geändert · lokale Änderungen erhalten"
+		} else if m.editing {
+			// Never replace a dirty buffer or silently normalize unsupported text.
+			old := m.editor.Value()
+			m.editor.SetValue(string(msg.data))
+			if m.editor.Value() != string(msg.data) {
+				m.editor.SetValue(old)
+				m.conflict = "Externe Fassung nicht verlustfrei darstellbar"
+			} else {
+				m.raw = string(msg.data)
+				m.version = msg.version
+				m.conflict = ""
+				m.status = "Externe Änderung neu geladen"
+			}
+		} else if m.pending == "" {
+			m.conflict = ""
+			return tea.Batch(m.open(m.active), m.queueRefresh(nil))
+		} else {
+			m.changes[filepath.ToSlash(msg.active)] = true
+		}
+	}
+	if msg.activeChecked && msg.active != "" && msg.active == m.active && !msg.base.Equal(m.version) {
+		m.changes[filepath.ToSlash(msg.active)] = true
+	}
+	if m.panel == "backlinks" {
+		m.showBacklinks()
+	}
+	if m.panel == "full" {
+		return tea.Batch(m.fullSearch(), m.queueRefresh(nil))
+	}
+	return m.queueRefresh(nil)
+}

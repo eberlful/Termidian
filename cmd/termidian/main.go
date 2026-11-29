@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eberlful/Termidian/internal/tui"
 	"github.com/eberlful/Termidian/internal/vault"
+	"github.com/eberlful/Termidian/internal/watcher"
 )
 
 func run() error {
@@ -22,7 +23,12 @@ func run() error {
 		return err
 	}
 	defer v.Close()
-	_, err = tea.NewProgram(tui.New(v), tea.WithAltScreen()).Run()
+	w, err := watcher.Open(v.Path())
+	if err != nil {
+		return fmt.Errorf("Dateiüberwachung: %w", err)
+	}
+	defer w.Close()
+	_, err = tea.NewProgram(tui.New(v).WithWatcher(w), tea.WithAltScreen()).Run()
 	return err
 }
 func main() {

@@ -21,6 +21,8 @@ type Version struct {
 	hash [32]byte
 }
 
+func (a Version) Equal(b Version) bool { return a.equal(b) }
+
 func (a Version) equal(b Version) bool {
 	return a.info != nil && b.info != nil && os.SameFile(a.info, b.info) && a.info.Size() == b.info.Size() && a.info.ModTime().Equal(b.info.ModTime()) && a.info.Mode() == b.info.Mode() && a.hash == b.hash
 }
