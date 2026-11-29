@@ -21,9 +21,10 @@ type Link struct {
 type Span struct{ Start, End int }
 
 type Document struct {
-	Links    []Link
-	Tags     []string
-	TagSpans []Span
+	Links     []Link
+	Tags      []string
+	TagSpans  []Span
+	LinkLines []int
 }
 
 // Parse uses Goldmark to identify prose and excludes code spans and code blocks.
@@ -49,6 +50,7 @@ func Parse(source []byte) Document {
 	})
 	var result Document
 	seen := map[string]bool{}
+	linkLine, lastLinkOffset := 1, 0
 	for i := 0; i < len(source); {
 		if !allowed[i] {
 			i++
@@ -74,6 +76,9 @@ func Parse(source []byte) Document {
 						label = target
 					}
 					result.Links = append(result.Links, Link{target, label, embed})
+					linkLine += strings.Count(string(source[lastLinkOffset:i]), "\n")
+					lastLinkOffset = i
+					result.LinkLines = append(result.LinkLines, linkLine)
 					i = end + 2
 					continue
 				}

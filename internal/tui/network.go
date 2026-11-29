@@ -159,6 +159,67 @@ func (m *Model) beginFullSearch() tea.Cmd {
 	m.input.Placeholder = "Text und optional #tag"
 	return tea.Batch(m.input.Focus(), m.fullSearch())
 }
+func (m *Model) beginOutline() tea.Cmd {
+	if m.active == "" || m.pending != "" || m.editing {
+		m.status = "Gliederung nur für eine geladene Notiz in der Leseansicht verfügbar"
+		return nil
+	}
+	m.panel = "outline"
+	m.outline = markdown.Headings([]byte(m.raw))
+	m.input.SetValue("")
+	m.input.Placeholder = "Überschrift filtern"
+	m.filterOutline()
+	return m.input.Focus()
+}
+
+func (m *Model) filterOutline() {
+	query := strings.ToLower(strings.TrimSpace(m.input.Value()))
+	m.items = nil
+	m.selected = 0
+	for _, heading := range m.outline {
+		if strings.Contains(strings.ToLower(heading.Text), query) {
+			label := fmt.Sprintf("%s%s  ·  Zeile %d", strings.Repeat("  ", heading.Level-1), heading.Text, heading.Line)
+			m.items = append(m.items, item{label, fmt.Sprint(heading.Line)})
+		}
+	}
+}
+
+func (m *Model) beginTasks() tea.Cmd {
+	m.panel = "tasks"
+	m.palette, m.search, m.help = false, false, false
+	m.input.SetValue("")
+	m.input.Placeholder = "Optional: #tag"
+	return tea.Batch(m.input.Focus(), m.findTasks())
+}
+
+func (m *Model) findTasks() tea.Cmd {
+	m.navID++
+	id, docs, tag := m.navID, m.docs, strings.TrimSpace(m.input.Value())
+	m.items = nil
+	return func() tea.Msg {
+		var items []item
+		for _, hit := range index.OpenTasks(docs, tag) {
+			items = append(items, item{fmt.Sprintf("%s:%d: %s", hit.Path, hit.Line, hit.Text), fmt.Sprintf("%d:%s", hit.Line, hit.Path)})
+		}
+		return navMsg{id, "tasks", items}
+	}
+}
+
+func (m *Model) checkLinks() tea.Cmd {
+	m.panel = "linkcheck"
+	m.selected = 0
+	m.items = nil
+	m.navID++
+	id, docs := m.navID, m.docs
+	return func() tea.Msg {
+		var items []item
+		for _, issue := range index.LinkIssues(docs) {
+			items = append(items, item{fmt.Sprintf("%s:%d: [[%s]] · %s", issue.Path, issue.Line, issue.Target, issue.Status), fmt.Sprintf("%d:%s", issue.Line, issue.Path)})
+		}
+		return navMsg{id, "linkcheck", items}
+	}
+}
+
 func (m *Model) showTags() {
 	counts := make(map[string]int)
 	for _, doc := range m.docs {
@@ -317,6 +378,12 @@ func (m *Model) onRefresh(msg refreshMsg) tea.Cmd {
 			m.showTagFiles(m.tagFilter)
 		}
 		m.selected = min(selected, max(0, len(m.items)-1))
+	}
+	if m.panel == "tasks" {
+		return tea.Batch(m.findTasks(), m.queueRefresh(nil))
+	}
+	if m.panel == "linkcheck" {
+		return tea.Batch(m.checkLinks(), m.queueRefresh(nil))
 	}
 	if m.panel == "backlinks" {
 		return tea.Batch(m.showBacklinks(), m.queueRefresh(nil))

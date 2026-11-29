@@ -31,6 +31,15 @@ go run ./cmd/termidian ./testdata/vault
 
 Alternativ `go build ./cmd/termidian` ausführen und die erzeugte Anwendung mit einem optionalen Vault-Pfad starten. Der Ordner muss existieren und lesbar sein. Notizen werden nur durch explizites Speichern verändert; neue Dateien und Ordner werden ausschließlich nach Eingabe ihres Pfades angelegt.
 
+## Schnellnotizen aus der Shell
+
+```sh
+termidian capture --vault /pfad/zum/vault 'Checkliste ergänzen'
+git diff --stat | termidian capture --vault /pfad/zum/vault
+```
+
+Ohne `--vault` wird das Arbeitsverzeichnis verwendet. Jeder Aufruf legt eine eigene Markdown-Datei mit zufälligem Namen unter `Inbox/` an und gibt ihren relativen Pfad aus. Der Ordner wird bei Bedarf erstellt; bestehende Dateien werden nicht überschrieben. Leere Eingaben und die Kombination aus Textargument und nichtleerer Standardeingabe werden abgelehnt. Die konfigurierte Ordner-Ausschlussliste gilt auch hier.
+
 ## Bedienung
 
 - `j`/`k` oder Pfeiltasten: im Dateibaum navigieren bzw. in der Leseansicht scrollen. Markierte Markdown-Dateien erscheinen direkt als Vorschau; `Enter` wechselt zur Leseansicht der Datei.
@@ -41,6 +50,12 @@ Alternativ `go build ./cmd/termidian` ausführen und die erzeugte Anwendung mit 
 - In der Leseansicht `l` für die auswählbaren Wiki-Links und `b` für Backlinks; beide sind auch über die Befehlspalette erreichbar. Mehrdeutige Links führen zur Auswahl. Fehlende Notizen werden nur nach Bestätigung angelegt; ihre Elternordner müssen bereits existieren. `![[Notiz]]` wird als Verweis, nicht als Einbettung behandelt.
 - `e`: aktive Notiz bearbeiten; `Ctrl+S` oder **Speichern** in der Befehlspalette speichert. `Esc` wechselt zur Leseansicht.
 - `Ctrl+N`: neue Notiz anlegen; **Neuer Ordner** und **Notiz umbenennen** in der Befehlspalette legen Ordner an bzw. benennen die aktive Notiz um. Pfade sind relativ zum Vault, Elternordner müssen existieren; Notizen benötigen die Endung `.md`. Vorhandene Ziele werden nie überschrieben. Eingehende Links werden beim Umbenennen nicht angepasst.
+- **Gliederung** in der Befehlspalette zeigt die Überschriften der geladenen Notiz nach Ebene und erlaubt die Filterung per Texteingabe. `Enter` springt zur gewählten Quellzeile, `Esc` schließt ohne Sprung. Die Gliederung steht in der Leseansicht bereit und berücksichtigt ATX- und Setext-Überschriften, nicht aber Codeblöcke.
+- **Änderungen vergleichen** zeigt während der Bearbeitung die aktuelle Datei auf der Platte gegenüber der lokalen Editorfassung. `-` kennzeichnet die Dateisystem-, `+` die Editorseite; Pfeiltasten und `PgUp`/`PgDn` scrollen, `Esc` schließt den Vergleich. Eine extern gelöschte Datei wird gesondert gemeldet. Der Vergleich ist eine Momentaufnahme und ändert weder Datei noch Editorpuffer. Bei sehr großen Änderungen werden beide vollständigen Fassungen statt einer zeilenweisen Zuordnung angezeigt; es erfolgt kein Merge.
+- **Offene Aufgaben** in der Befehlspalette listet gespeicherte `- [ ]`-Aufgaben mit Datei und Zeile. Ein optionaler exakter `#tag` filtert nach Tags der jeweiligen Notiz; Codeblöcke und erledigte Aufgaben werden ignoriert. Die Liste ist rein lesend; Änderungen erfolgen im Editor.
+- **Links prüfen** listet fehlende und mehrdeutige Wiki-Linkziele mit Quelle und Zeile als Hinweise. Absichtliche Platzhalter können ebenfalls erscheinen. Nicht unterstützte Ziele wie Überschriftenlinks werden nicht beurteilt; Dateien werden weder angelegt noch geändert.
+- `Enter` auf einer Aufgabe oder einem Link-Hinweis öffnet die Fundstelle als Markdown-Quelltext in der Leseansicht, damit Quellzeilen auch bei unterschiedlich gerendertem Markdown eindeutig bleiben. Beim erneuten Öffnen der Notiz erscheint wieder die gerenderte Ansicht.
+- **Zurück** und **Vorwärts** in der Befehlspalette navigieren durch bewusst geöffnete Notizen und stellen die jeweilige Leseposition wieder her. Der Verlauf gilt nur für die laufende Sitzung; Dateibaum-Vorschauen erzeugen keine Einträge.
 - `Ctrl+P`: durchsuchbare Befehlspalette, `?`: Hilfe, `Ctrl+Q`: Beenden. Bei ungespeicherten Änderungen fragt Termidian vor Dateiwechsel, Leseansicht, Umbenennen, externem Editor und Beenden nach Speichern, Verwerfen oder Abbrechen.
 - **Externer Editor** in der Palette startet `$EDITOR` mit einer privaten temporären Kopie und pausiert dabei die TUI. Das Ergebnis wird anschließend in den eingebauten Editor übernommen und muss explizit gespeichert werden. `$EDITOR` kann Argumente und Anführungszeichen enthalten, wird aber nicht durch eine Shell ausgeführt. Bei Prozessfehlern oder nicht darstellbarem Ergebnis bleibt die Kopie erhalten; ihr Pfad wird angezeigt.
 - `PgUp`/`PgDn`: seitenweise in der Leseansicht scrollen.

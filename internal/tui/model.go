@@ -3,7 +3,9 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -20,7 +22,7 @@ import (
 
 type command struct{ label, action string }
 
-var commands = []command{{"Tags anzeigen", "tags"}, {"Externe Version laden", "reload"}, {"Volltext suchen", "full"}, {"Links anzeigen", "links"}, {"Backlinks anzeigen", "backlinks"}, {"Datei öffnen", "open"}, {"Neue Notiz", "new"}, {"Neuer Ordner", "mkdir"}, {"Notiz umbenennen", "rename"}, {"Notiz bearbeiten", "edit"}, {"Externer Editor", "external"}, {"Speichern", "save"}, {"Speichern unter anderem Namen", "saveas"}, {"Leseansicht", "read"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
+var commands = []command{{"Gliederung", "outline"}, {"Änderungen vergleichen", "compare"}, {"Offene Aufgaben", "tasks"}, {"Links prüfen", "linkcheck"}, {"Zurück", "history-back"}, {"Vorwärts", "history-forward"}, {"Tags anzeigen", "tags"}, {"Externe Version laden", "reload"}, {"Volltext suchen", "full"}, {"Links anzeigen", "links"}, {"Backlinks anzeigen", "backlinks"}, {"Datei öffnen", "open"}, {"Neue Notiz", "new"}, {"Neuer Ordner", "mkdir"}, {"Notiz umbenennen", "rename"}, {"Notiz bearbeiten", "edit"}, {"Externer Editor", "external"}, {"Speichern", "save"}, {"Speichern unter anderem Namen", "saveas"}, {"Leseansicht", "read"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
 
 type listMsg struct {
 	id    uint64
@@ -52,12 +54,18 @@ type searchMsg struct {
 	id    uint64
 	files []string
 }
+type historyEntry struct {
+	path   string
+	offset int
+}
+
 type Model struct {
 	vault                                        *vault.Vault
 	width, height, focus, selected, treeSelected int
 	help, palette, search                        bool
 	input                                        textinput.Model
 	viewport                                     viewport.Model
+	compareViewport                              viewport.Model
 	editor                                       textarea.Model
 	version                                      vault.Version
 	raw, dialog, afterSave, create, recovery     string
@@ -73,6 +81,22 @@ type Model struct {
 	changes                                      map[string]bool
 	collapsed                                    map[string]bool
 	refreshBusy                                  bool
+	history                                      []historyEntry
+	historyPos                                   int
+	historyLoadID                                uint64
+	historyTarget                                int // -1 means a new navigation
+	pendingLine                                  int
+	compareID                                    uint64
+	outline                                      []markdown.Heading
+}
+
+func safeSource(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, ansi.Strip(s))
 }
 
 func New(v ...*vault.Vault) Model {
@@ -82,7 +106,7 @@ func New(v ...*vault.Vault) Model {
 	editor := textarea.New()
 	editor.CharLimit = 0
 	editor.ShowLineNumbers = false
-	m := Model{input: input, viewport: viewport.New(1, 1), editor: editor, theme: "dark"}
+	m := Model{input: input, viewport: viewport.New(1, 1), compareViewport: viewport.New(1, 1), editor: editor, theme: "dark"}
 	if len(v) > 0 {
 		m.vault = v[0]
 	}
@@ -147,6 +171,8 @@ func (m *Model) open(path string) tea.Cmd {
 		return nil
 	}
 	m.loadID++
+	m.historyLoadID = 0
+	m.pendingLine = 0
 	id := m.loadID
 	v := m.vault
 	width := m.readerWidth()
@@ -181,6 +207,7 @@ func (m *Model) previewTree() tea.Cmd {
 	if entry.dir || entry.path == m.pending || (m.pending == "" && entry.path == m.active) {
 		return nil
 	}
+	m.rememberPosition()
 	return m.open(entry.path)
 }
 
@@ -252,6 +279,22 @@ func (m *Model) request(action string) tea.Cmd {
 	}
 	return m.transition(action)
 }
+func (m *Model) rememberPosition() {
+	if len(m.history) > 0 && m.historyPos < len(m.history) && m.history[m.historyPos].path == m.active {
+		m.history[m.historyPos].offset = m.viewport.YOffset
+	}
+}
+
+func (m *Model) navigate(path string, target int) tea.Cmd {
+	m.rememberPosition()
+	cmd := m.open(path)
+	if cmd != nil {
+		m.historyLoadID = m.loadID
+		m.historyTarget = target
+	}
+	return cmd
+}
+
 func (m *Model) transition(action string) tea.Cmd {
 	m.dialog = ""
 	if action == "quit" {
@@ -272,11 +315,39 @@ func (m *Model) transition(action string) tea.Cmd {
 		m.editor.Blur()
 		return m.open(m.active)
 	}
+	if action == "history-back" || action == "history-forward" {
+		target := m.historyPos - 1
+		if action == "history-forward" {
+			target = m.historyPos + 1
+		}
+		if len(m.history) == 0 || target < 0 || target >= len(m.history) {
+			m.status = "Kein weiterer Verlaufseintrag"
+			return nil
+		}
+		m.editing = false
+		m.editor.Blur()
+		m.focus = 1
+		return m.navigate(m.history[target].path, target)
+	}
+	if strings.HasPrefix(action, "openline:") {
+		lineText, path, ok := strings.Cut(strings.TrimPrefix(action, "openline:"), ":")
+		line, err := strconv.Atoi(lineText)
+		if !ok || err != nil || line < 1 {
+			m.status = "Ungültige Fundstelle"
+			return nil
+		}
+		m.editing = false
+		m.editor.Blur()
+		m.focus = 1
+		cmd := m.navigate(path, -1)
+		m.pendingLine = line
+		return cmd
+	}
 	if strings.HasPrefix(action, "open:") {
 		m.editing = false
 		m.editor.Blur()
 		m.focus = 1
-		return m.open(strings.TrimPrefix(action, "open:"))
+		return m.navigate(strings.TrimPrefix(action, "open:"), -1)
 	}
 	return nil
 }
@@ -435,6 +506,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.queueRefresh([]string{"."}), m.request("open:"+msg.path))
 		}
 		return m, m.queueRefresh([]string{"."})
+	case compareMsg:
+		if m.panel == "compare" && msg.id == m.compareID && msg.path == m.active {
+			m.compareViewport.SetContent(safeSource(compareResult(msg)))
+			m.compareViewport.GotoTop()
+		}
+		return m, nil
 	case loadMsg:
 		if msg.id != m.loadID {
 			return m, nil
@@ -450,7 +527,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.activeTags = markdown.Parse([]byte(m.raw)).Tags
 		m.viewport.SetContent(msg.content)
 		m.viewport.GotoTop()
+		if msg.id == m.historyLoadID {
+			if m.historyTarget >= 0 && m.historyTarget < len(m.history) {
+				m.historyPos = m.historyTarget
+				m.viewport.SetYOffset(m.history[m.historyPos].offset)
+			} else if len(m.history) == 0 || m.history[m.historyPos].path != msg.path {
+				m.history = append(m.history[:min(len(m.history), m.historyPos+1)], historyEntry{path: msg.path})
+				m.historyPos = len(m.history) - 1
+			}
+			m.historyLoadID = 0
+		}
 		m.status = "Geöffnet: " + msg.path
+		if m.pendingLine > 0 {
+			// Source view preserves exact line numbers, independently of Markdown wrapping.
+			m.viewport.SetContent(safeSource(msg.raw))
+			m.viewport.SetYOffset(m.pendingLine - 1)
+			m.status = fmt.Sprintf("Quelle: %s:%d · Markdown-Quelltext", msg.path, m.pendingLine)
+			m.pendingLine = 0
+		}
 		if m.panel == "links" {
 			return m, tea.Batch(m.showLinks(), m.queueRefresh(nil))
 		}
@@ -535,6 +629,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.Width = max(1, msg.Width-4)
 		m.viewport.Width = m.readerWidth()
 		m.viewport.Height = m.readerHeight()
+		m.compareViewport.Width = max(1, m.width)
+		m.compareViewport.Height = max(1, m.height-4)
 		m.editor.SetWidth(m.readerWidth())
 		m.editor.SetHeight(m.readerHeight())
 		if old != m.readerWidth() && !m.editing && !m.external && !m.creating {
@@ -607,6 +703,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.input, cmd = m.input.Update(msg)
 			return m, cmd
 		}
+		if m.panel == "compare" {
+			switch msg.String() {
+			case "esc":
+				m.panel = ""
+				m.compareID++
+				return m, nil
+			case "j", "down":
+				m.compareViewport.LineDown(1)
+			case "k", "up":
+				m.compareViewport.LineUp(1)
+			case "pgdown":
+				m.compareViewport.PageDown()
+			case "pgup":
+				m.compareViewport.PageUp()
+			}
+			return m, nil
+		}
 		if m.panel != "" {
 			switch msg.String() {
 			case "esc":
@@ -638,11 +751,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if m.panel == "links" {
 						return m, m.follow(chosen)
 					}
+					panel := m.panel
 					m.panel = ""
 					m.input.Blur()
+					if panel == "outline" {
+						line, err := strconv.Atoi(chosen)
+						if err == nil && line > 0 {
+							m.viewport.SetContent(safeSource(m.raw))
+							m.viewport.SetYOffset(line - 1)
+							m.focus = 1
+							m.status = fmt.Sprintf("Quelle: %s:%d · Markdown-Quelltext", m.active, line)
+						}
+						return m, nil
+					}
+					if panel == "tasks" || panel == "linkcheck" {
+						return m, m.request("openline:" + chosen)
+					}
 					return m, m.request("open:" + chosen)
 				}
 				return m, nil
+			}
+			if m.panel == "outline" {
+				var cmd tea.Cmd
+				m.input, cmd = m.input.Update(msg)
+				m.filterOutline()
+				return m, cmd
+			}
+			if m.panel == "tasks" {
+				var cmd tea.Cmd
+				m.input, cmd = m.input.Update(msg)
+				m.selected = 0
+				return m, tea.Batch(cmd, m.findTasks())
 			}
 			if m.panel == "full" {
 				var cmd tea.Cmd
@@ -691,6 +830,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.palette = false
 					m.input.Blur()
 					switch action {
+					case "outline":
+						return m, m.beginOutline()
+					case "compare":
+						return m, m.beginCompare()
+					case "tasks":
+						return m, m.beginTasks()
+					case "linkcheck":
+						return m, m.checkLinks()
+					case "history-back", "history-forward":
+						return m, m.request(action)
 					case "tags":
 						m.showTags()
 						return m, nil
@@ -879,6 +1028,8 @@ func (m Model) shortcuts() string {
 		return "S: Speichern · V: Verwerfen · Esc/A: Abbrechen"
 	case m.create != "":
 		return "Enter: Bestätigen · Esc: Abbrechen"
+	case m.panel == "compare":
+		return "↑/↓ · PgUp/PgDn: Scrollen · Esc: Schließen"
 	case m.palette || m.search || m.panel != "":
 		return "↑/↓: Auswählen · Enter: Öffnen · Esc: Schließen"
 	case m.help:
@@ -896,7 +1047,7 @@ func (m Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
 		return ""
 	}
-	if m.recovery == "" && m.missing == "" && m.dialog == "" && m.create == "" && (m.search || m.palette || m.panel == "full") {
+	if m.recovery == "" && m.missing == "" && m.dialog == "" && m.create == "" && (m.search || m.palette || m.panel == "full" || m.panel == "tasks" || m.panel == "outline") {
 		return m.searchPopup()
 	}
 	name := ""
@@ -936,8 +1087,10 @@ func (m Model) View() string {
 		if m.create == "rename" {
 			body += "\nEingehende Links werden nicht angepasst."
 		}
+	case m.panel == "compare":
+		body = "Änderungen vergleichen · Dateisystem → Editor\n" + m.compareViewport.View()
 	case m.panel != "":
-		heading := map[string]string{"full": "Volltextsuche (optional #tag)", "links": "Links", "backlinks": "Backlinks", "choices": "Mehrdeutiges Ziel auswählen", "tags": "Tags", "tagfiles": "Notizen mit Tag"}[m.panel]
+		heading := map[string]string{"linkcheck": "Link-Check · Hinweise", "full": "Volltextsuche (optional #tag)", "links": "Links", "backlinks": "Backlinks", "choices": "Mehrdeutiges Ziel auswählen", "tags": "Tags", "tagfiles": "Notizen mit Tag"}[m.panel]
 		if m.panel == "tagfiles" {
 			heading += " " + m.tagFilter
 		}

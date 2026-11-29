@@ -13,7 +13,7 @@ func (m Model) searchPopup() string {
 	background := m
 	background.search = false
 	background.palette = false
-	if background.panel == "full" {
+	if background.panel == "full" || background.panel == "tasks" || background.panel == "outline" {
 		background.panel = ""
 	}
 	lines := strings.Split(background.View(), "\n")
@@ -25,6 +25,16 @@ func (m Model) searchPopup() string {
 	heading := "Befehlspalette"
 	var entries []string
 	switch {
+	case m.panel == "outline":
+		heading = "Gliederung · Überschrift filtern"
+		for _, item := range m.items {
+			entries = append(entries, item.label)
+		}
+	case m.panel == "tasks":
+		heading = "Offene Aufgaben · optional #tag"
+		for _, item := range m.items {
+			entries = append(entries, item.label)
+		}
 	case m.panel == "full":
 		heading = "Volltextsuche · optional #tag"
 		for _, item := range m.items {
