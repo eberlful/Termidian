@@ -73,20 +73,39 @@ func (m *Model) treeArrow(close bool) {
 	}
 }
 
+func breadcrumb(name string) string {
+	name = filepath.ToSlash(name)
+	if strings.EqualFold(path.Ext(name), ".md") {
+		name = name[:len(name)-len(path.Ext(name))]
+	}
+	return strings.ReplaceAll(name, "/", " › ")
+}
+
 func (m Model) tree() string {
 	entries := m.treeEntries()
 	if len(entries) == 0 {
 		return "Dateien\n\nKeine Notizen"
 	}
-	lines := []string{"Dateien"}
+	heading := "Dateien"
+	if m.focus == 0 {
+		heading = "Dateien ‹"
+	}
+	lines := []string{heading}
 	capacity := m.readerHeight()
 	start := max(0, m.treeSelected-capacity+1)
 	end := min(len(entries), start+capacity)
 	for i := start; i < end; i++ {
 		entry := entries[i]
 		marker := "  "
-		if i == m.treeSelected {
-			marker = "› "
+		if !entry.dir && entry.path == filepath.ToSlash(m.active) {
+			marker = "▌ "
+		}
+		if i == m.treeSelected && m.focus == 0 {
+			if marker == "▌ " {
+				marker = "›▌"
+			} else {
+				marker = "› "
+			}
 		}
 		icon := ""
 		if entry.dir {

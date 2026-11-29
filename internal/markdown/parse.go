@@ -16,9 +16,14 @@ type Link struct {
 	Label  string
 	Embed  bool
 }
+
+// Span identifies a byte range in the original Markdown source.
+type Span struct{ Start, End int }
+
 type Document struct {
-	Links []Link
-	Tags  []string
+	Links    []Link
+	Tags     []string
+	TagSpans []Span
 }
 
 // Parse uses Goldmark to identify prose and excludes code spans and code blocks.
@@ -84,6 +89,7 @@ func Parse(source []byte) Document {
 				end += n
 			}
 			if end > i+1 {
+				result.TagSpans = append(result.TagSpans, Span{Start: i, End: end})
 				tag := strings.ToLower(string(source[i:end]))
 				if !seen[tag] {
 					seen[tag] = true

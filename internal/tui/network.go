@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -158,6 +159,40 @@ func (m *Model) beginFullSearch() tea.Cmd {
 	m.input.Placeholder = "Text und optional #tag"
 	return tea.Batch(m.input.Focus(), m.fullSearch())
 }
+func (m *Model) showTags() {
+	counts := make(map[string]int)
+	for _, doc := range m.docs {
+		seen := make(map[string]bool)
+		for _, tag := range doc.Tags {
+			if !seen[tag] {
+				counts[tag]++
+				seen[tag] = true
+			}
+		}
+	}
+	var tags []string
+	for tag := range counts {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	m.panel = "tags"
+	m.items = nil
+	m.selected = 0
+	for _, tag := range tags {
+		m.items = append(m.items, item{fmt.Sprintf("%s  ·  %d Notizen", tag, counts[tag]), tag})
+	}
+}
+
+func (m *Model) showTagFiles(tag string) {
+	m.tagFilter = tag
+	m.panel = "tagfiles"
+	m.items = nil
+	m.selected = 0
+	for _, hit := range index.Search(m.docs, "", tag) {
+		m.items = append(m.items, item{hit.Path, hit.Path})
+	}
+}
+
 func (m *Model) showLinks() tea.Cmd {
 	m.panel = "links"
 	m.selected = 0
@@ -259,6 +294,7 @@ func (m *Model) onRefresh(msg refreshMsg) tea.Cmd {
 				m.conflict = "Externe Fassung nicht verlustfrei darstellbar"
 			} else {
 				m.raw = string(msg.data)
+				m.activeTags = markdown.Parse(msg.data).Tags
 				m.version = msg.version
 				m.conflict = ""
 				m.status = "Externe Änderung neu geladen"
@@ -272,6 +308,15 @@ func (m *Model) onRefresh(msg refreshMsg) tea.Cmd {
 	}
 	if msg.activeChecked && msg.active != "" && msg.active == m.active && !msg.base.Equal(m.version) {
 		m.changes[filepath.ToSlash(msg.active)] = true
+	}
+	if msg.scanOK && (m.panel == "tags" || m.panel == "tagfiles") {
+		selected := m.selected
+		if m.panel == "tags" {
+			m.showTags()
+		} else {
+			m.showTagFiles(m.tagFilter)
+		}
+		m.selected = min(selected, max(0, len(m.items)-1))
 	}
 	if m.panel == "backlinks" {
 		return tea.Batch(m.showBacklinks(), m.queueRefresh(nil))

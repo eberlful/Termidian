@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func TestFramedPanes(t *testing.T) {
+func TestSidebarLayout(t *testing.T) {
 	for _, width := range []int{59, 60, 80, 120} {
 		m := update(New(), tea.WindowSizeMsg{Width: width, Height: 20})
 		m.files = []string{"Projects/note.md"}
@@ -23,14 +23,14 @@ func TestFramedPanes(t *testing.T) {
 				t.Fatalf("%d: frame exceeds terminal size", width)
 			}
 			if width >= 60 {
-				if strings.Count(lines[1], "╭") != 2 || strings.Count(lines[17], "╰") != 2 {
-					t.Fatalf("%d: missing complete pane borders: %q", width, view)
+				if !strings.Contains(lines[1], "│") || !strings.Contains(lines[17], "│") || strings.Contains(view, "╭") {
+					t.Fatalf("%d: expected a separator without frames: %q", width, view)
 				}
-				if m.viewport.Width != width-width/3-3 || m.viewport.Height != 14 {
+				if m.viewport.Width != width-min(30, width/3)-3 || m.viewport.Height != 16 {
 					t.Fatalf("incorrect reader dimensions: %dx%d", m.viewport.Width, m.viewport.Height)
 				}
-			} else if strings.Contains(view, "╭") {
-				t.Fatal("narrow layout should remain unframed")
+			} else if strings.Contains(view, "│") {
+				t.Fatal("narrow layout should not show a separator")
 			}
 		}
 	}

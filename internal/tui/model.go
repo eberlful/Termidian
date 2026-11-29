@@ -13,13 +13,14 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/eberlful/Termidian/internal/index"
+	"github.com/eberlful/Termidian/internal/markdown"
 	"github.com/eberlful/Termidian/internal/vault"
 	"github.com/eberlful/Termidian/internal/watcher"
 )
 
 type command struct{ label, action string }
 
-var commands = []command{{"Externe Version laden", "reload"}, {"Volltext suchen", "full"}, {"Links anzeigen", "links"}, {"Backlinks anzeigen", "backlinks"}, {"Datei öffnen", "open"}, {"Neue Notiz", "new"}, {"Neuer Ordner", "mkdir"}, {"Notiz umbenennen", "rename"}, {"Notiz bearbeiten", "edit"}, {"Externer Editor", "external"}, {"Speichern", "save"}, {"Speichern unter anderem Namen", "saveas"}, {"Leseansicht", "read"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
+var commands = []command{{"Tags anzeigen", "tags"}, {"Externe Version laden", "reload"}, {"Volltext suchen", "full"}, {"Links anzeigen", "links"}, {"Backlinks anzeigen", "backlinks"}, {"Datei öffnen", "open"}, {"Neue Notiz", "new"}, {"Neuer Ordner", "mkdir"}, {"Notiz umbenennen", "rename"}, {"Notiz bearbeiten", "edit"}, {"Externer Editor", "external"}, {"Speichern", "save"}, {"Speichern unter anderem Namen", "saveas"}, {"Leseansicht", "read"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
 
 type listMsg struct {
 	id    uint64
@@ -61,13 +62,13 @@ type Model struct {
 	version                                      vault.Version
 	raw, dialog, afterSave, create, recovery     string
 	editing, saving, creating, external          bool
-	files, results                               []string
+	files, results, activeTags                   []string
 	active, pending, status, theme               string
 	loadID, searchID, listID, navID              uint64
 	watch                                        *watcher.Watcher
 	watchStarted                                 bool
 	docs                                         []index.Document
-	panel, missing, conflict                     string
+	panel, missing, conflict, tagFilter          string
 	items                                        []item
 	changes                                      map[string]bool
 	collapsed                                    map[string]bool
@@ -161,20 +162,21 @@ func (m *Model) open(path string) tea.Cmd {
 		if err != nil {
 			return loadMsg{id: id, path: path, err: err}
 		}
-		content, err := renderer.Render(string(data))
+		content, err := renderNote(renderer, data)
 		return loadMsg{id: id, path: path, content: content, raw: string(data), version: version, err: err}
 	}
 }
+func (m Model) sidebarWidth() int {
+	return min(30, m.width/3)
+}
+
 func (m Model) readerWidth() int {
 	if m.width >= 60 {
-		return max(1, m.width-m.width/3-3)
+		return max(1, m.width-m.sidebarWidth()-3)
 	}
 	return max(1, m.width)
 }
 func (m Model) readerHeight() int {
-	if m.width >= 60 {
-		return max(1, m.height-6)
-	}
 	return max(1, m.height-4)
 }
 
@@ -333,6 +335,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.search {
 			return m, tea.Batch(watchCmd, m.startSearch())
 		}
+		if m.panel == "tags" {
+			m.showTags()
+		} else if m.panel == "tagfiles" {
+			m.showTagFiles(m.tagFilter)
+		}
 		if m.panel == "full" {
 			return m, tea.Batch(watchCmd, m.fullSearch())
 		}
@@ -389,6 +396,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.kind == "saveas" && msg.err == nil {
 			m.active, m.raw, m.version = msg.path, msg.content, msg.version
+			m.activeTags = markdown.Parse([]byte(m.raw)).Tags
 			m.conflict = ""
 		}
 		if msg.err != nil {
@@ -418,6 +426,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.active = msg.path
 		m.conflict = ""
 		m.raw, m.version = msg.raw, msg.version
+		m.activeTags = markdown.Parse([]byte(m.raw)).Tags
 		m.viewport.SetContent(msg.content)
 		m.viewport.GotoTop()
 		m.status = "Geöffnet: " + msg.path
@@ -467,6 +476,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.editing = true
 		m.focus = 1
 		m.raw, m.version = msg.prepared.original, msg.prepared.version
+		m.activeTags = markdown.Parse([]byte(m.raw)).Tags
 		m.status = "Externer Editor beendet · lokale Fassung prüfen und speichern"
 		return m, tea.Batch(m.editor.Focus(), cleanupExternal(msg.prepared.dir), m.queueRefresh([]string{filepath.ToSlash(m.active)}))
 	case cleanupMsg:
@@ -481,6 +491,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.queueRefresh(nil)
 		}
 		m.raw, m.version = msg.content, msg.version
+		m.activeTags = markdown.Parse([]byte(m.raw)).Tags
 		m.conflict = ""
 		m.status = "Gespeichert: " + m.active
 		if m.afterSave != "" {
@@ -578,6 +589,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.panel != "" {
 			switch msg.String() {
 			case "esc":
+				if m.panel == "tagfiles" {
+					m.showTags()
+					return m, nil
+				}
 				m.panel = ""
 				m.searchID++
 				m.input.Blur()
@@ -595,6 +610,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				if m.selected < len(m.items) {
 					chosen := m.items[m.selected].target
+					if m.panel == "tags" {
+						m.showTagFiles(chosen)
+						return m, nil
+					}
 					if m.panel == "links" {
 						return m, m.follow(chosen)
 					}
@@ -651,6 +670,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.palette = false
 					m.input.Blur()
 					switch action {
+					case "tags":
+						m.showTags()
+						return m, nil
 					case "full":
 						return m, m.beginFullSearch()
 					case "links":
@@ -750,6 +772,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "ctrl+f":
 			return m, m.beginFullSearch()
+		case "t":
+			m.showTags()
+			return m, nil
 		case "l":
 			if m.focus == 1 && m.active != "" {
 				return m, m.showLinks()
@@ -838,7 +863,7 @@ func (m Model) shortcuts() string {
 	case m.editing:
 		return "Ctrl+S: Speichern · Esc: Leseansicht · Ctrl+P: Befehle · Ctrl+Q: Beenden"
 	case m.focus == 1:
-		return "?: Hilfe · e: Bearbeiten · l/b: Links · Tab: Fokus · Ctrl+P: Befehle · Ctrl+Q: Beenden"
+		return "?: Hilfe · e: Bearbeiten · l/b: Links · t: Tags · Tab: Fokus · Ctrl+P: Befehle · Ctrl+Q: Beenden"
 	default:
 		return "?: Hilfe · ←/→: Ordner zu/auf · Enter: Öffnen/Umschalten · Tab: Fokus · Ctrl+P: Befehle"
 	}
@@ -847,6 +872,9 @@ func (m Model) shortcuts() string {
 func (m Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
 		return ""
+	}
+	if m.recovery == "" && m.missing == "" && m.dialog == "" && m.create == "" && (m.search || m.palette || m.panel == "full") {
+		return m.searchPopup()
 	}
 	name := ""
 	if m.vault != nil {
@@ -869,6 +897,8 @@ func (m Model) View() string {
 		} else {
 			status = "BEARBEITEN · " + status
 		}
+	} else if m.conflict == "" {
+		status = "LESEN · " + status
 	}
 	body := ""
 	switch {
@@ -884,7 +914,10 @@ func (m Model) View() string {
 			body += "\nEingehende Links werden nicht angepasst."
 		}
 	case m.panel != "":
-		heading := map[string]string{"full": "Volltextsuche (optional #tag)", "links": "Links", "backlinks": "Backlinks", "choices": "Mehrdeutiges Ziel auswählen"}[m.panel]
+		heading := map[string]string{"full": "Volltextsuche (optional #tag)", "links": "Links", "backlinks": "Backlinks", "choices": "Mehrdeutiges Ziel auswählen", "tags": "Tags", "tagfiles": "Notizen mit Tag"}[m.panel]
+		if m.panel == "tagfiles" {
+			heading += " " + m.tagFilter
+		}
 		lines := []string{heading}
 		if m.panel == "full" {
 			lines = append(lines, m.input.View())
@@ -902,49 +935,40 @@ func (m Model) View() string {
 			lines = append(lines, marker+m.items[i].label)
 		}
 		body = strings.Join(lines, "\n")
-	case m.palette || m.search:
-		heading := "Befehlspalette"
-		if m.search {
-			heading = "Datei öffnen"
-		}
-		lines := []string{heading, m.input.View()}
-		var entries []string
-		if m.search {
-			entries = m.results
-		} else {
-			for _, c := range m.matches() {
-				entries = append(entries, c.label)
-			}
-		}
-		if len(entries) == 0 {
-			lines = append(lines, "Keine Treffer")
-		}
-		start := max(0, m.selected-max(0, m.height-6))
-		end := min(len(entries), start+max(1, m.height-5))
-		for i := start; i < end; i++ {
-			marker := "  "
-			if i == m.selected {
-				marker = "› "
-			}
-			lines = append(lines, marker+entries[i])
-		}
-		body = strings.Join(lines, "\n")
 	case m.help:
-		body = "Hilfe\n\nCtrl+O  Datei suchen\nCtrl+F  Volltextsuche\nl / b   Links / Backlinks\nCtrl+P  Befehlspalette\nTab     Fokus wechseln\nj/k     Navigieren / scrollen\nEnter   Notiz öffnen / Ordner umschalten\n←/→     Ordner zu-/aufklappen\ne       Bearbeiten\nCtrl+S  Speichern (auch über Palette)\nEsc     Leseansicht / Hilfe schließen\nPgUp/PgDn  Seitenweise scrollen\nCtrl+Q  Beenden"
+		body = "Hilfe\n\nCtrl+O  Datei suchen\nCtrl+F  Volltextsuche\nl / b   Links / Backlinks\nt       Tags anzeigen\nCtrl+P  Befehlspalette\nTab     Fokus wechseln\nj/k     Navigieren / scrollen\nEnter   Notiz öffnen / Ordner umschalten\n←/→     Ordner zu-/aufklappen\ne       Bearbeiten\nCtrl+S  Speichern (auch über Palette)\nEsc     Leseansicht / Hilfe schließen\nPgUp/PgDn  Seitenweise scrollen\nCtrl+Q  Beenden"
 	default:
 		left := m.tree()
 		leftWidth := m.width
 		if m.width >= 60 {
-			leftWidth = m.width/3 - 2
+			leftWidth = m.sidebarWidth()
 		}
 		leftLines := strings.Split(left, "\n")
 		for i := range leftLines {
 			leftLines[i] = ansi.Truncate(leftLines[i], leftWidth, "")
 		}
 		left = strings.Join(leftLines, "\n")
-		right := m.active
+		right := breadcrumb(m.active)
 		if right == "" {
 			right = "Notiz auswählen"
+		}
+		heading := lipgloss.NewStyle().Bold(true)
+		if m.theme != "notty" && m.focus == 1 {
+			if m.theme == "light" {
+				heading = heading.Foreground(lipgloss.Color("4"))
+			} else {
+				heading = heading.Foreground(lipgloss.Color("12"))
+			}
+		}
+		right = heading.Render(right)
+		if !m.editing && len(m.activeTags) > 0 {
+			tags := lipgloss.NewStyle().Bold(true)
+			if m.theme == "light" {
+				tags = tags.Foreground(lipgloss.Color("4"))
+			} else if m.theme == "dark" {
+				tags = tags.Foreground(lipgloss.Color("12"))
+			}
+			right += "  " + tags.Render(strings.Join(m.activeTags, "  "))
 		}
 		content := m.viewport.View()
 		if m.editing {
@@ -952,10 +976,15 @@ func (m Model) View() string {
 		}
 		right = ansi.Truncate(right, m.readerWidth(), "") + "\n" + content
 		if m.width >= 60 {
+			height := max(1, m.height-3)
+			separator := strings.TrimSuffix(strings.Repeat("│\n", height), "\n")
+			if m.theme != "notty" {
+				separator = lipgloss.NewStyle().Faint(true).Render(separator)
+			}
 			body = lipgloss.JoinHorizontal(lipgloss.Top,
-				m.framedPane(left, leftWidth, m.focus == 0),
-				" ",
-				m.framedPane(right, m.readerWidth(), m.focus == 1))
+				lipgloss.NewStyle().Width(leftWidth).Height(height).Render(left),
+				" ", separator, " ",
+				lipgloss.NewStyle().Width(m.readerWidth()).Height(height).Render(right))
 		} else if m.focus == 0 {
 			body = left
 		} else {
