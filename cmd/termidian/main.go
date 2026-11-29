@@ -6,14 +6,27 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eberlful/Termidian/internal/tui"
+	"github.com/eberlful/Termidian/internal/vault"
 )
 
-func main() {
-	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "Termidian: Vault-Pfade werden noch nicht unterstützt")
-		os.Exit(2)
+func run() error {
+	if len(os.Args) > 2 {
+		return fmt.Errorf("Aufruf: termidian [vault-pfad]")
 	}
-	if _, err := tea.NewProgram(tui.New(), tea.WithAltScreen()).Run(); err != nil {
+	path := "."
+	if len(os.Args) == 2 {
+		path = os.Args[1]
+	}
+	v, err := vault.Open(path, nil)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	_, err = tea.NewProgram(tui.New(v), tea.WithAltScreen()).Run()
+	return err
+}
+func main() {
+	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "Termidian:", err)
 		os.Exit(1)
 	}

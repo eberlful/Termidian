@@ -245,14 +245,16 @@ Prüfstand: Go 1.27.4 ist laut offizieller Downloadliste stabil; auf Linux AMD64
 
 ### Etappe 2 – Lesbarer Vault
 
-- [ ] CLI-Pfad und Vault-Validierung implementieren.
-- [ ] Sichere Pfadbehandlung und Ignorierregeln implementieren.
-- [ ] Markdown-Dateien rekursiv laden und im Dateibaum darstellen.
-- [ ] Notizen asynchron öffnen und mit Glamour rendern.
-- [ ] Scrollbare Leseansicht implementieren.
-- [ ] Unscharfe Dateisuche ergänzen.
-- [ ] Leere Vaults, unlesbare Dateien und Ladefehler behandeln.
-- [ ] Test-Vault mit Unicode, verschachtelten Ordnern und Markdown-Beispielen anlegen.
+- [x] CLI-Pfad und Vault-Validierung implementieren.
+- [x] Sichere Pfadbehandlung und Ignorierregeln implementieren.
+- [x] Markdown-Dateien rekursiv laden und im Dateibaum darstellen.
+- [x] Notizen asynchron öffnen und mit Glamour rendern.
+- [x] Scrollbare Leseansicht implementieren.
+- [x] Unscharfe Dateisuche ergänzen.
+- [x] Leere Vaults, unlesbare Dateien und Ladefehler behandeln.
+- [x] Test-Vault mit Unicode, verschachtelten Ordnern und Markdown-Beispielen anlegen.
+
+Prüfstand: Formatprüfung, Vet, Tests, Race-Tests und Build unter Linux AMD64 erfolgreich; PTY-Smoke-Test bestätigt Start, Dateianzeige und Terminalwiederherstellung. CGO-freie Builds für alle vier Zielplattformen erfolgreich; macOS und ARM64 nicht nativ getestet. Konfigurationsdatei für zusätzliche Ignorierregeln folgt in Etappe 5; die Vault-API unterstützt bereits eine Ignorierliste.
 
 **Abnahme:** Ein bestehender Vault kann geöffnet, durchsucht und gelesen werden, ohne Dateien zu verändern.
 
