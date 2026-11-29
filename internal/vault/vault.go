@@ -1,4 +1,4 @@
-// Package vault provides read-only, symlink-safe access to a Markdown vault.
+// Package vault provides symlink-safe access to a Markdown vault.
 package vault
 
 import (

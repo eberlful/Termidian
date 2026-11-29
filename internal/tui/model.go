@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,16 +17,32 @@ import (
 
 type command struct{ label, action string }
 
-var commands = []command{{"Datei öffnen", "open"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
+var commands = []command{{"Datei öffnen", "open"}, {"Neue Notiz", "new"}, {"Neuer Ordner", "mkdir"}, {"Notiz umbenennen", "rename"}, {"Notiz bearbeiten", "edit"}, {"Externer Editor", "external"}, {"Speichern", "save"}, {"Speichern unter anderem Namen", "saveas"}, {"Leseansicht", "read"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
 
 type listMsg struct {
+	id    uint64
 	files []string
 	err   error
 }
 type loadMsg struct {
 	id            uint64
 	path, content string
+	raw           string
+	version       vault.Version
 	err           error
+}
+type createMsg struct {
+	id                  uint64
+	path, kind, content string
+	version             vault.Version
+	moved               bool
+	files               []string
+	err, listErr        error
+}
+type saveMsg struct {
+	version vault.Version
+	content string
+	err     error
 }
 type searchMsg struct {
 	id    uint64
@@ -37,16 +54,23 @@ type Model struct {
 	help, palette, search                        bool
 	input                                        textinput.Model
 	viewport                                     viewport.Model
+	editor                                       textarea.Model
+	version                                      vault.Version
+	raw, dialog, afterSave, create, recovery     string
+	editing, saving, creating, external          bool
 	files, results                               []string
 	active, pending, status                      string
-	loadID, searchID                             uint64
+	loadID, searchID, listID                     uint64
 }
 
 func New(v ...*vault.Vault) Model {
 	input := textinput.New()
 	input.Placeholder = "Befehl suchen"
 	input.Prompt = "> "
-	m := Model{input: input, viewport: viewport.New(1, 1)}
+	editor := textarea.New()
+	editor.CharLimit = 0
+	editor.ShowLineNumbers = false
+	m := Model{input: input, viewport: viewport.New(1, 1), editor: editor}
 	if len(v) > 0 {
 		m.vault = v[0]
 	}
@@ -57,7 +81,7 @@ func (m Model) Init() tea.Cmd {
 		return nil
 	}
 	v := m.vault
-	return func() tea.Msg { files, err := v.List(); return listMsg{files, err} }
+	return func() tea.Msg { files, err := v.List(); return listMsg{id: 0, files: files, err: err} }
 }
 func (m Model) matches() []command {
 	var r []command
@@ -108,7 +132,7 @@ func (m *Model) open(path string) tea.Cmd {
 	m.pending = path
 	m.status = "Lade " + path + " …"
 	return func() tea.Msg {
-		data, err := v.Read(path)
+		data, version, err := v.ReadVersion(path)
 		if err != nil {
 			return loadMsg{id: id, path: path, err: err}
 		}
@@ -117,7 +141,7 @@ func (m *Model) open(path string) tea.Cmd {
 			return loadMsg{id: id, path: path, err: err}
 		}
 		content, err := renderer.Render(string(data))
-		return loadMsg{id, path, content, err}
+		return loadMsg{id: id, path: path, content: content, raw: string(data), version: version, err: err}
 	}
 }
 func (m Model) readerWidth() int {
@@ -135,9 +159,135 @@ func (m *Model) beginSearch() tea.Cmd {
 	m.input.Placeholder = "Datei suchen"
 	return tea.Batch(m.input.Focus(), m.startSearch())
 }
+func (m Model) dirty() bool { return m.editing && m.editor.Value() != m.raw }
+
+func (m *Model) beginEdit() tea.Cmd {
+	if m.editing {
+		m.status = "Notiz wird bereits bearbeitet"
+		return nil
+	}
+	if m.active == "" || m.pending != "" {
+		m.status = "Keine geladene Notiz zum Bearbeiten"
+		return nil
+	}
+	m.editor.SetValue(m.raw)
+	// Textarea sanitizes some inputs (tabs, CRLF, control characters) and has
+	// a line limit. Refuse editing unless it can represent the note losslessly.
+	if m.editor.Value() != m.raw {
+		m.status = "Editor kann diese Datei nicht verlustfrei darstellen; Bearbeitung abgebrochen"
+		return nil
+	}
+	m.editing = true
+	m.focus = 1
+	m.status = "Bearbeiten · Ctrl+S speichern · Esc lesen"
+	return m.editor.Focus()
+}
+func (m *Model) save() tea.Cmd {
+	if !m.editing || m.active == "" || m.saving {
+		m.status = "Keine bearbeitete Notiz zum Speichern"
+		return nil
+	}
+	m.saving = true
+	v, path, version, content := m.vault, m.active, m.version, m.editor.Value()
+	m.status = "Speichere " + path + " …"
+	return func() tea.Msg {
+		next, err := v.Save(path, version, []byte(content))
+		return saveMsg{version: next, content: content, err: err}
+	}
+}
+
+// request defers destructive transitions until the user resolves local edits.
+func (m *Model) request(action string) tea.Cmd {
+	if m.dirty() {
+		m.dialog = action
+		return nil
+	}
+	return m.transition(action)
+}
+func (m *Model) transition(action string) tea.Cmd {
+	m.dialog = ""
+	if action == "quit" {
+		return tea.Quit
+	}
+	if action == "external" {
+		return m.externalEditor()
+	}
+	if action == "rename" {
+		if m.active == "" || m.pending != "" {
+			m.status = "Keine geladene Notiz zum Umbenennen"
+			return nil
+		}
+		return m.beginCreate("rename")
+	}
+	if action == "read" {
+		m.editing = false
+		m.editor.Blur()
+		return m.open(m.active)
+	}
+	if strings.HasPrefix(action, "open:") {
+		m.editing = false
+		m.editor.Blur()
+		m.focus = 1
+		return m.open(strings.TrimPrefix(action, "open:"))
+	}
+	return nil
+}
+func (m *Model) beginCreate(kind string) tea.Cmd {
+	m.create = kind
+	m.palette = false
+	m.search = false
+	m.help = false
+	m.input.SetValue("")
+	switch kind {
+	case "new":
+		m.input.Placeholder = "Pfad zur Notiz (mit .md)"
+	case "mkdir":
+		m.input.Placeholder = "Pfad zum neuen Ordner"
+	case "rename":
+		m.input.Placeholder = "Neuer Pfad (mit .md)"
+		m.input.SetValue(m.active)
+		m.input.CursorEnd()
+	case "saveas":
+		m.input.Placeholder = "Neuer Pfad für lokale Fassung (mit .md)"
+	}
+	return m.input.Focus()
+}
+func (m *Model) createPath() tea.Cmd {
+	path, kind, v := m.input.Value(), m.create, m.vault
+	oldPath, version, content := m.active, m.version, m.editor.Value()
+	if v == nil {
+		m.status = "Kein Vault geöffnet"
+		return nil
+	}
+	m.create = ""
+	m.input.Blur()
+	m.creating = true
+	m.listID++
+	id := m.listID
+	return func() tea.Msg {
+		var err error
+		var moved bool
+		var next vault.Version
+		switch kind {
+		case "new":
+			err = v.CreateNote(path)
+		case "mkdir":
+			err = v.CreateDir(path)
+		case "rename":
+			moved, err = v.Rename(oldPath, path, version)
+		case "saveas":
+			next, err = v.SaveAs(path, []byte(content))
+		}
+		files, listErr := v.List()
+		return createMsg{id: id, kind: kind, path: path, content: content, version: next, moved: moved, files: files, err: err, listErr: listErr}
+	}
+}
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case listMsg:
+		if msg.id != m.listID {
+			return m, nil
+		}
 		m.files = msg.files
 		if msg.err != nil {
 			m.status = msg.err.Error()
@@ -149,6 +299,32 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.search {
 			return m, m.startSearch()
 		}
+	case createMsg:
+		m.creating = false
+		if msg.id != m.listID {
+			return m, nil
+		}
+		m.files = msg.files
+		if m.treeSelected >= len(m.files) {
+			m.treeSelected = max(0, len(m.files)-1)
+		}
+		if msg.kind == "rename" && msg.moved {
+			m.active = msg.path
+		}
+		if msg.kind == "saveas" && msg.err == nil {
+			m.active, m.raw, m.version = msg.path, msg.content, msg.version
+		}
+		if msg.err != nil {
+			m.status = "Aktion fehlgeschlagen: " + msg.err.Error()
+		} else {
+			m.status = "Erledigt: " + msg.path
+			if msg.kind == "rename" {
+				m.status += " · Eingehende Links nicht angepasst"
+			}
+		}
+		if msg.listErr != nil {
+			m.status += " · " + msg.listErr.Error()
+		}
 	case loadMsg:
 		if msg.id != m.loadID {
 			return m, nil
@@ -159,9 +335,72 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.active = msg.path
+		m.raw, m.version = msg.raw, msg.version
 		m.viewport.SetContent(msg.content)
 		m.viewport.GotoTop()
 		m.status = "Geöffnet: " + msg.path
+	case externalPreparedMsg:
+		if msg.err != nil {
+			m.external = false
+			m.status = "Externer Editor: " + msg.err.Error()
+			if msg.dir != "" {
+				m.status += " · Kopie: " + msg.dir
+				m.recovery = msg.dir
+			}
+			return m, nil
+		}
+		return m, executeExternal(msg)
+	case externalExitedMsg:
+		if msg.err != nil {
+			m.external = false
+			m.status = "Externer Editor fehlgeschlagen: " + msg.err.Error() + " · Kopie: " + msg.prepared.path
+			m.recovery = msg.prepared.path
+			return m, nil
+		}
+		return m, readExternal(msg.prepared)
+	case externalReadMsg:
+		m.external = false
+		if msg.err != nil {
+			m.status = "Editor-Datei nicht lesbar: " + msg.err.Error() + " · Kopie: " + msg.prepared.dir
+			m.recovery = msg.prepared.dir
+			return m, nil
+		}
+		// Test using a separate textarea before replacing any existing local text.
+		candidate := textarea.New()
+		candidate.CharLimit = 0
+		candidate.ShowLineNumbers = false
+		candidate.SetWidth(m.readerWidth())
+		candidate.SetHeight(max(1, m.height-3))
+		candidate.SetValue(msg.content)
+		if candidate.Value() != msg.content {
+			m.status = "Editor-Ergebnis nicht verlustfrei darstellbar · Kopie: " + msg.prepared.path
+			m.recovery = msg.prepared.path
+			return m, nil
+		}
+		m.editor = candidate
+		m.editing = true
+		m.focus = 1
+		m.raw, m.version = msg.prepared.original, msg.prepared.version
+		m.status = "Externer Editor beendet · lokale Fassung prüfen und speichern"
+		return m, tea.Batch(m.editor.Focus(), cleanupExternal(msg.prepared.dir))
+	case cleanupMsg:
+		if msg.err != nil {
+			m.status = "Temporäre Kopie nicht entfernt: " + msg.path + ": " + msg.err.Error()
+		}
+	case saveMsg:
+		m.saving = false
+		if msg.err != nil {
+			m.status = "Speichern fehlgeschlagen: " + msg.err.Error()
+			m.afterSave = ""
+			return m, nil
+		}
+		m.raw, m.version = msg.content, msg.version
+		m.status = "Gespeichert: " + m.active
+		if m.afterSave != "" {
+			action := m.afterSave
+			m.afterSave = ""
+			return m, m.transition(action)
+		}
 	case searchMsg:
 		if msg.id == m.searchID && m.search {
 			m.results = msg.files
@@ -173,7 +412,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.Width = max(1, msg.Width-4)
 		m.viewport.Width = m.readerWidth()
 		m.viewport.Height = max(1, msg.Height-3)
-		if old != m.readerWidth() {
+		m.editor.SetWidth(m.readerWidth())
+		m.editor.SetHeight(max(1, msg.Height-3))
+		if old != m.readerWidth() && !m.editing && !m.external && !m.creating {
 			path := m.pending
 			if path == "" {
 				path = m.active
@@ -183,8 +424,47 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case tea.KeyMsg:
+		if m.saving || m.creating || m.external {
+			return m, nil
+		}
+		if m.recovery != "" {
+			if msg.String() == "esc" || msg.String() == "enter" {
+				m.recovery = ""
+			}
+			return m, nil
+		}
+		if m.dialog != "" {
+			switch msg.String() {
+			case "s":
+				m.afterSave = m.dialog
+				m.dialog = ""
+				return m, m.save()
+			case "v":
+				if m.dialog == "rename" {
+					m.editor.SetValue(m.raw)
+				}
+				return m, m.transition(m.dialog)
+			case "esc", "a":
+				m.dialog = ""
+				m.status = "Abgebrochen"
+			}
+			return m, nil
+		}
 		if msg.String() == "ctrl+q" {
-			return m, tea.Quit
+			return m, m.request("quit")
+		}
+		if m.create != "" {
+			switch msg.String() {
+			case "esc":
+				m.create = ""
+				m.input.Blur()
+				return m, nil
+			case "enter":
+				return m, m.createPath()
+			}
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
 		}
 		if m.palette || m.search {
 			switch msg.String() {
@@ -215,8 +495,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.search = false
 						m.searchID++
 						m.input.Blur()
-						m.focus = 1
-						return m, m.open(path)
+						return m, m.request("open:" + path)
 					}
 					return m, nil
 				}
@@ -227,7 +506,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.input.Blur()
 					switch action {
 					case "quit":
-						return m, tea.Quit
+						return m, m.request("quit")
+					case "new":
+						return m, m.beginCreate("new")
+					case "mkdir":
+						return m, m.beginCreate("mkdir")
+					case "rename":
+						return m, m.request("rename")
+					case "external":
+						return m, m.request("external")
+					case "saveas":
+						if !m.editing {
+							m.status = "Keine lokale Editorfassung vorhanden"
+							return m, nil
+						}
+						return m, m.beginCreate("saveas")
+					case "edit":
+						return m, m.beginEdit()
+					case "save":
+						return m, m.save()
+					case "read":
+						if m.editing {
+							return m, m.request("read")
+						}
 					case "help":
 						m.help = true
 					case "focus":
@@ -246,7 +547,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, cmd
 		}
+		if m.help {
+			switch msg.String() {
+			case "esc", "?":
+				m.help = false
+			case "ctrl+p":
+				m.palette = true
+				m.help = false
+				m.selected = 0
+				m.input.SetValue("")
+				m.input.Placeholder = "Befehl suchen"
+				return m, m.input.Focus()
+			}
+			return m, nil
+		}
+		if m.editing {
+			switch msg.String() {
+			case "ctrl+s":
+				return m, m.save()
+			case "esc":
+				return m, m.request("read")
+			case "ctrl+o":
+				return m, m.beginSearch()
+			case "ctrl+n":
+				return m, m.beginCreate("new")
+			case "ctrl+p":
+				m.palette = true
+				m.selected = 0
+				m.input.SetValue("")
+				m.input.Placeholder = "Befehl suchen"
+				return m, m.input.Focus()
+			}
+			var cmd tea.Cmd
+			m.editor, cmd = m.editor.Update(msg)
+			return m, cmd
+		}
 		switch msg.String() {
+		case "e":
+			if m.focus == 1 {
+				return m, m.beginEdit()
+			}
 		case "ctrl+p":
 			m.palette = true
 			m.help = false
@@ -256,6 +596,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.input.Focus()
 		case "ctrl+o":
 			return m, m.beginSearch()
+		case "ctrl+n":
+			return m, m.beginCreate("new")
 		case "?":
 			m.help = !m.help
 		case "esc":
@@ -288,8 +630,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "enter":
 			if !m.help && m.focus == 0 && m.treeSelected < len(m.files) {
-				m.focus = 1
-				return m, m.open(m.files[m.treeSelected])
+				return m, m.request("open:" + m.files[m.treeSelected])
 			}
 		}
 	}
@@ -337,11 +678,27 @@ func (m Model) View() string {
 	}
 	title := lipgloss.NewStyle().Bold(true).Render("Termidian" + name)
 	status := m.status
+	if m.editing {
+		if m.dirty() {
+			status = "UNGESPEICHERT · " + status
+		} else {
+			status = "BEARBEITEN · " + status
+		}
+	}
 	if status == "" {
 		status = "Ctrl+O: Datei · Ctrl+P: Befehle · ?: Hilfe · Ctrl+Q: Beenden"
 	}
 	body := ""
 	switch {
+	case m.recovery != "":
+		body = lipgloss.NewStyle().Width(m.width).Render("Externer Editor: Wiederherstellungskopie erhalten\n\n" + m.recovery + "\n\nEnter/Esc: Schließen")
+	case m.dialog != "":
+		body = "Ungespeicherte Änderungen\n\nS: Speichern und fortfahren\nV: Verwerfen und fortfahren\nEsc/A: Abbrechen"
+	case m.create != "":
+		body = "Pfad relativ zum Vault\n\n" + m.input.View() + "\n\nEnter: Bestätigen · Esc: Abbrechen"
+		if m.create == "rename" {
+			body += "\nEingehende Links werden nicht angepasst."
+		}
 	case m.palette || m.search:
 		heading := "Befehlspalette"
 		if m.search {
@@ -370,7 +727,7 @@ func (m Model) View() string {
 		}
 		body = strings.Join(lines, "\n")
 	case m.help:
-		body = "Hilfe\n\nCtrl+O  Datei suchen\nCtrl+P  Befehlspalette\nTab     Fokus wechseln\nj/k     Navigieren / scrollen\nEnter   Notiz öffnen\nPgUp/PgDn  Seitenweise scrollen\n? / Esc Hilfe schließen\nCtrl+Q  Beenden"
+		body = "Hilfe\n\nCtrl+O  Datei suchen\nCtrl+P  Befehlspalette\nTab     Fokus wechseln\nj/k     Navigieren / scrollen\nEnter   Notiz öffnen\ne       Bearbeiten\nCtrl+S  Speichern (auch über Palette)\nEsc     Leseansicht / Hilfe schließen\nPgUp/PgDn  Seitenweise scrollen\nCtrl+Q  Beenden"
 	default:
 		left := m.tree()
 		leftWidth := m.width
@@ -386,7 +743,11 @@ func (m Model) View() string {
 		if right == "" {
 			right = "Notiz auswählen"
 		}
-		right = ansi.Truncate(right, m.readerWidth(), "") + "\n" + m.viewport.View()
+		content := m.viewport.View()
+		if m.editing {
+			content = m.editor.View()
+		}
+		right = ansi.Truncate(right, m.readerWidth(), "") + "\n" + content
 		if m.width >= 60 {
 			leftWidth := m.width / 3
 			body = lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(leftWidth).Render(left), lipgloss.NewStyle().Width(m.width-leftWidth).Render(right))

@@ -260,13 +260,15 @@ Prüfstand: Formatprüfung, Vet, Tests, Race-Tests und Build unter Linux AMD64 e
 
 ### Etappe 3 – Sicheres Bearbeiten
 
-- [ ] Eingebauten Editor integrieren.
-- [ ] Wechsel zwischen Lesen und Bearbeiten umsetzen.
-- [ ] Neue Notizen, Ordner und Dateiumbenennung implementieren.
-- [ ] Änderungsstatus und Dialoge für ungespeicherte Änderungen implementieren.
-- [ ] Atomare Speicherung und Konflikterkennung implementieren.
-- [ ] Fehlerfälle und temporäre Dateibereinigung testen.
-- [ ] Externen Editor anbinden.
+- [x] Eingebauten Editor integrieren.
+- [x] Wechsel zwischen Lesen und Bearbeiten umsetzen.
+- [x] Neue Notizen, Ordner und Dateiumbenennung implementieren.
+- [x] Änderungsstatus und Dialoge für ungespeicherte Änderungen implementieren.
+- [x] Atomare Speicherung und Konflikterkennung implementieren.
+- [x] Fehlerfälle und temporäre Dateibereinigung testen.
+- [x] Externen Editor anbinden.
+
+Prüfstand: Formatprüfung, Vet, Unit-/Modelltests, Race-Tests und Build unter Linux AMD64 erfolgreich; Fehler bei Schreib-, Sync- und Schließvorgängen simuliert. PTY-Smoke-Test mit externem Editor, anschließendem Speichern und Terminalwiederherstellung erfolgreich. CGO-freie Builds aller vier Zielplattformen erfolgreich; macOS und ARM64 nicht nativ getestet. Der Editor verweigert Dateien, die Bubbles nicht verlustfrei darstellen kann. Bei Konflikten kann die lokale Fassung unter neuem Namen gespeichert werden. Die automatische Überwachung externer Änderungen folgt in Etappe 4. Die atomare Ersetzung ist keine exklusive Sperre; zwischen letzter Prüfung und Ersetzen können Fremdänderungen auftreten.
 
 **Abnahme:** Notizen lassen sich erstellen, bearbeiten und sicher speichern. Erkannte externe Änderungen werden nicht still überschrieben. Fehlgeschlagene Speichervorgänge verlieren den lokalen Editorinhalt nicht.
 
