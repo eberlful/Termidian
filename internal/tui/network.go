@@ -232,8 +232,8 @@ func (m *Model) onRefresh(msg refreshMsg) tea.Cmd {
 	} else {
 		m.docs = msg.docs
 		m.files = msg.files
-		if m.treeSelected >= len(m.files) {
-			m.treeSelected = max(0, len(m.files)-1)
+		if count := len(m.treeEntries()); m.treeSelected >= count {
+			m.treeSelected = max(0, count-1)
 		}
 		if msg.err != nil {
 			m.status = "Index: " + msg.err.Error()

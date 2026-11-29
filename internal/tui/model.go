@@ -70,6 +70,7 @@ type Model struct {
 	panel, missing, conflict                     string
 	items                                        []item
 	changes                                      map[string]bool
+	collapsed                                    map[string]bool
 	refreshBusy                                  bool
 }
 
@@ -166,10 +167,17 @@ func (m *Model) open(path string) tea.Cmd {
 }
 func (m Model) readerWidth() int {
 	if m.width >= 60 {
-		return max(1, m.width-m.width/3)
+		return max(1, m.width-m.width/3-3)
 	}
 	return max(1, m.width)
 }
+func (m Model) readerHeight() int {
+	if m.width >= 60 {
+		return max(1, m.height-6)
+	}
+	return max(1, m.height-4)
+}
+
 func (m *Model) beginSearch() tea.Cmd {
 	m.search = true
 	m.palette = false
@@ -372,8 +380,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.listErr == nil {
 			m.files = msg.files
 		}
-		if m.treeSelected >= len(m.files) {
-			m.treeSelected = max(0, len(m.files)-1)
+		if count := len(m.treeEntries()); m.treeSelected >= count {
+			m.treeSelected = max(0, count-1)
 		}
 		if msg.kind == "rename" && msg.moved {
 			m.active = msg.path
@@ -448,7 +456,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		candidate.CharLimit = 0
 		candidate.ShowLineNumbers = false
 		candidate.SetWidth(m.readerWidth())
-		candidate.SetHeight(max(1, m.height-3))
+		candidate.SetHeight(m.readerHeight())
 		candidate.SetValue(msg.content)
 		if candidate.Value() != msg.content {
 			m.status = "Editor-Ergebnis nicht verlustfrei darstellbar · Kopie: " + msg.prepared.path
@@ -494,9 +502,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.input.Width = max(1, msg.Width-4)
 		m.viewport.Width = m.readerWidth()
-		m.viewport.Height = max(1, msg.Height-3)
+		m.viewport.Height = m.readerHeight()
 		m.editor.SetWidth(m.readerWidth())
-		m.editor.SetHeight(max(1, msg.Height-3))
+		m.editor.SetHeight(m.readerHeight())
 		if old != m.readerWidth() && !m.editing && !m.external && !m.creating {
 			path := m.pending
 			if path == "" {
@@ -773,7 +781,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.focus = 1 - m.focus
 		case "j", "down":
 			if !m.help {
-				if m.focus == 0 && m.treeSelected+1 < len(m.files) {
+				if m.focus == 0 && m.treeSelected+1 < len(m.treeEntries()) {
 					m.treeSelected++
 				} else if m.focus == 1 {
 					m.viewport.LineDown(1)
@@ -795,46 +803,47 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.focus == 1 {
 				m.viewport.PageUp()
 			}
+		case "left", "right":
+			if m.focus == 0 {
+				m.treeArrow(msg.String() == "left")
+			}
 		case "enter":
-			if !m.help && m.focus == 0 && m.treeSelected < len(m.files) {
-				return m, m.request("open:" + m.files[m.treeSelected])
+			entries := m.treeEntries()
+			if m.focus == 0 && m.treeSelected >= 0 && m.treeSelected < len(entries) {
+				entry := entries[m.treeSelected]
+				if entry.dir {
+					m.setFolderClosed(entry.path, !m.collapsed[entry.path])
+				} else {
+					return m, m.request("open:" + entry.path)
+				}
 			}
 		}
 	}
 	return m, nil
 }
-func (m Model) tree() string {
-	lines := []string{"Dateien"}
-	if len(m.files) == 0 {
-		return "Dateien\n\nKeine Notizen"
+func (m Model) shortcuts() string {
+	switch {
+	case m.recovery != "":
+		return "Enter/Esc: Schließen"
+	case m.missing != "":
+		return "J: Anlegen · N/Esc: Abbrechen"
+	case m.dialog != "":
+		return "S: Speichern · V: Verwerfen · Esc/A: Abbrechen"
+	case m.create != "":
+		return "Enter: Bestätigen · Esc: Abbrechen"
+	case m.palette || m.search || m.panel != "":
+		return "↑/↓: Auswählen · Enter: Öffnen · Esc: Schließen"
+	case m.help:
+		return "Esc/?: Hilfe schließen · Ctrl+P: Befehle · Ctrl+Q: Beenden"
+	case m.editing:
+		return "Ctrl+S: Speichern · Esc: Leseansicht · Ctrl+P: Befehle · Ctrl+Q: Beenden"
+	case m.focus == 1:
+		return "?: Hilfe · e: Bearbeiten · l/b: Links · Tab: Fokus · Ctrl+P: Befehle · Ctrl+Q: Beenden"
+	default:
+		return "?: Hilfe · ←/→: Ordner zu/auf · Enter: Öffnen/Umschalten · Tab: Fokus · Ctrl+P: Befehle"
 	}
-	var rows []string
-	var previous []string
-	selectedRow := 0
-	for i, file := range m.files {
-		parts := strings.Split(filepath.ToSlash(file), "/")
-		dirs := parts[:len(parts)-1]
-		common := 0
-		for common < len(dirs) && common < len(previous) && dirs[common] == previous[common] {
-			common++
-		}
-		for depth := common; depth < len(dirs); depth++ {
-			rows = append(rows, "  "+strings.Repeat("  ", depth)+"▾ "+dirs[depth])
-		}
-		marker := "  "
-		if i == m.treeSelected {
-			marker = "› "
-			selectedRow = len(rows)
-		}
-		rows = append(rows, marker+strings.Repeat("  ", len(dirs))+parts[len(parts)-1])
-		previous = dirs
-	}
-	capacity := max(1, m.height-3)
-	start := max(0, selectedRow-capacity+1)
-	end := min(len(rows), start+capacity)
-	lines = append(lines, rows[start:end]...)
-	return strings.Join(lines, "\n")
 }
+
 func (m Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
 		return ""
@@ -860,9 +869,6 @@ func (m Model) View() string {
 		} else {
 			status = "BEARBEITEN · " + status
 		}
-	}
-	if status == "" {
-		status = "Ctrl+O: Datei · Ctrl+P: Befehle · ?: Hilfe · Ctrl+Q: Beenden"
 	}
 	body := ""
 	switch {
@@ -924,12 +930,12 @@ func (m Model) View() string {
 		}
 		body = strings.Join(lines, "\n")
 	case m.help:
-		body = "Hilfe\n\nCtrl+O  Datei suchen\nCtrl+F  Volltextsuche\nl / b   Links / Backlinks\nCtrl+P  Befehlspalette\nTab     Fokus wechseln\nj/k     Navigieren / scrollen\nEnter   Notiz öffnen\ne       Bearbeiten\nCtrl+S  Speichern (auch über Palette)\nEsc     Leseansicht / Hilfe schließen\nPgUp/PgDn  Seitenweise scrollen\nCtrl+Q  Beenden"
+		body = "Hilfe\n\nCtrl+O  Datei suchen\nCtrl+F  Volltextsuche\nl / b   Links / Backlinks\nCtrl+P  Befehlspalette\nTab     Fokus wechseln\nj/k     Navigieren / scrollen\nEnter   Notiz öffnen / Ordner umschalten\n←/→     Ordner zu-/aufklappen\ne       Bearbeiten\nCtrl+S  Speichern (auch über Palette)\nEsc     Leseansicht / Hilfe schließen\nPgUp/PgDn  Seitenweise scrollen\nCtrl+Q  Beenden"
 	default:
 		left := m.tree()
 		leftWidth := m.width
 		if m.width >= 60 {
-			leftWidth = m.width / 3
+			leftWidth = m.width/3 - 2
 		}
 		leftLines := strings.Split(left, "\n")
 		for i := range leftLines {
@@ -946,8 +952,10 @@ func (m Model) View() string {
 		}
 		right = ansi.Truncate(right, m.readerWidth(), "") + "\n" + content
 		if m.width >= 60 {
-			leftWidth := m.width / 3
-			body = lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(leftWidth).Render(left), lipgloss.NewStyle().Width(m.width-leftWidth).Render(right))
+			body = lipgloss.JoinHorizontal(lipgloss.Top,
+				m.framedPane(left, leftWidth, m.focus == 0),
+				" ",
+				m.framedPane(right, m.readerWidth(), m.focus == 1))
 		} else if m.focus == 0 {
 			body = left
 		} else {
@@ -955,13 +963,18 @@ func (m Model) View() string {
 		}
 	}
 	lines := append([]string{title}, strings.Split(body, "\n")...)
-	if len(lines) > m.height-1 {
-		lines = lines[:max(0, m.height-1)]
+	bodyHeight := max(0, m.height-2)
+	if len(lines) > bodyHeight {
+		lines = lines[:bodyHeight]
 	}
-	for len(lines) < m.height-1 {
+	for len(lines) < bodyHeight {
 		lines = append(lines, "")
 	}
-	lines = append(lines, status)
+	if m.height > 1 {
+		lines = append(lines, status)
+	}
+	footerStyle := lipgloss.NewStyle().Faint(true)
+	lines = append(lines, footerStyle.Render(ansi.Truncate(m.shortcuts(), m.width, "")))
 	for i := range lines {
 		lines[i] = ansi.Truncate(lines[i], m.width, "")
 	}
