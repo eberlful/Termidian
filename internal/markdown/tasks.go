@@ -10,14 +10,26 @@ import (
 )
 
 type Task struct {
-	Line int
-	Text string
+	Line   int
+	Text   string
+	Status byte
 }
 
-var taskLine = regexp.MustCompile(`^\s*-\s+\[ \](?:\s+|$)(.*)$`)
+var taskLine = regexp.MustCompile(`^[ \t]*-[ \t]+\[([ /xX])\](?:[ \t]+|$)(.*)$`)
 
 // Tasks returns unchecked dash-list tasks outside Markdown code and HTML blocks.
 func Tasks(source []byte) []Task {
+	var open []Task
+	for _, task := range AllTasks(source) {
+		if task.Status == ' ' {
+			open = append(open, task)
+		}
+	}
+	return open
+}
+
+// AllTasks returns tasks in all supported Kanban states.
+func AllTasks(source []byte) []Task {
 	excluded := make([]bool, len(source))
 	tree := goldmark.DefaultParser().Parse(text.NewReader(source))
 	_ = ast.Walk(tree, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -43,7 +55,7 @@ func Tasks(source []byte) []Task {
 		first := offset + len(line) - len(strings.TrimLeft(line, " \t"))
 		if first < len(excluded) && !excluded[first] {
 			if match := taskLine.FindStringSubmatch(line); match != nil {
-				tasks = append(tasks, Task{Line: i + 1, Text: strings.TrimSpace(match[1])})
+				tasks = append(tasks, Task{Line: i + 1, Text: strings.TrimSpace(match[2]), Status: match[1][0]})
 			}
 		}
 		offset += len(line) + 1

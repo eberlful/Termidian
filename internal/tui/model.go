@@ -22,7 +22,7 @@ import (
 
 type command struct{ label, action string }
 
-var commands = []command{{"Gliederung", "outline"}, {"Änderungen vergleichen", "compare"}, {"Offene Aufgaben", "tasks"}, {"Links prüfen", "linkcheck"}, {"Zurück", "history-back"}, {"Vorwärts", "history-forward"}, {"Tags anzeigen", "tags"}, {"Externe Version laden", "reload"}, {"Volltext suchen", "full"}, {"Links anzeigen", "links"}, {"Backlinks anzeigen", "backlinks"}, {"Datei öffnen", "open"}, {"Neue Notiz", "new"}, {"Neuer Ordner", "mkdir"}, {"Notiz umbenennen", "rename"}, {"Notiz bearbeiten", "edit"}, {"Externer Editor", "external"}, {"Speichern", "save"}, {"Speichern unter anderem Namen", "saveas"}, {"Leseansicht", "read"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
+var commands = []command{{"Kanbanboard", "kanban"}, {"Gliederung", "outline"}, {"Änderungen vergleichen", "compare"}, {"Offene Aufgaben", "tasks"}, {"Links prüfen", "linkcheck"}, {"Zurück", "history-back"}, {"Vorwärts", "history-forward"}, {"Tags anzeigen", "tags"}, {"Externe Version laden", "reload"}, {"Volltext suchen", "full"}, {"Links anzeigen", "links"}, {"Backlinks anzeigen", "backlinks"}, {"Datei öffnen", "open"}, {"Neue Notiz", "new"}, {"Neuer Ordner", "mkdir"}, {"Notiz umbenennen", "rename"}, {"Notiz bearbeiten", "edit"}, {"Externer Editor", "external"}, {"Speichern", "save"}, {"Speichern unter anderem Namen", "saveas"}, {"Leseansicht", "read"}, {"Hilfe anzeigen", "help"}, {"Fokus wechseln", "focus"}, {"Beenden", "quit"}}
 
 type listMsg struct {
 	id    uint64
@@ -88,6 +88,7 @@ type Model struct {
 	pendingLine                                  int
 	compareID                                    uint64
 	outline                                      []markdown.Heading
+	boardColumn                                  int
 }
 
 func safeSource(s string) string {
@@ -447,6 +448,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(waitWatcher(m.watch), m.queueRefresh(msg.batch.Paths))
 	case refreshMsg:
 		return m, m.onRefresh(msg)
+	case boardSaveMsg:
+		m.saving = false
+		if msg.err != nil {
+			m.status = "Kanban: " + msg.err.Error()
+		} else {
+			m.status = "Aufgabenstatus gespeichert"
+		}
+		return m, m.queueRefresh([]string{msg.path})
 	case navMsg:
 		if msg.id == m.navID && m.panel == msg.panel {
 			m.items = msg.items
@@ -720,6 +729,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.panel == "kanban" {
+			cols := m.boardColumns()
+			switch msg.String() {
+			case "esc":
+				m.panel = ""
+			case "left":
+				m.boardColumn = max(0, m.boardColumn-1)
+				m.selected = 0
+			case "right":
+				m.boardColumn = min(2, m.boardColumn+1)
+				m.selected = 0
+			case "up", "k":
+				m.selected = max(0, m.selected-1)
+			case "down", "j":
+				m.selected = min(max(0, len(cols[m.boardColumn])-1), m.selected+1)
+			case "H":
+				return m, m.moveBoardTask(-1)
+			case "L":
+				return m, m.moveBoardTask(1)
+			case "enter":
+				if m.selected < len(cols[m.boardColumn]) {
+					task := cols[m.boardColumn][m.selected]
+					m.panel = ""
+					return m, m.request(fmt.Sprintf("openline:%d:%s", task.line, task.path))
+				}
+			}
+			return m, nil
+		}
 		if m.panel != "" {
 			switch msg.String() {
 			case "esc":
@@ -830,6 +867,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.palette = false
 					m.input.Blur()
 					switch action {
+					case "kanban":
+						m.beginBoard()
+						return m, nil
 					case "outline":
 						return m, m.beginOutline()
 					case "compare":
@@ -1030,6 +1070,8 @@ func (m Model) shortcuts() string {
 		return "Enter: Bestätigen · Esc: Abbrechen"
 	case m.panel == "compare":
 		return "↑/↓ · PgUp/PgDn: Scrollen · Esc: Schließen"
+	case m.panel == "kanban":
+		return "←/→: Spalte · ↑/↓: Aufgabe · H/L: Verschieben · Enter: Öffnen · Esc: Schließen"
 	case m.palette || m.search || m.panel != "":
 		return "↑/↓: Auswählen · Enter: Öffnen · Esc: Schließen"
 	case m.help:
@@ -1089,6 +1131,8 @@ func (m Model) View() string {
 		}
 	case m.panel == "compare":
 		body = "Änderungen vergleichen · Dateisystem → Editor\n" + m.compareViewport.View()
+	case m.panel == "kanban":
+		body = m.boardView()
 	case m.panel != "":
 		heading := map[string]string{"linkcheck": "Link-Check · Hinweise", "full": "Volltextsuche (optional #tag)", "links": "Links", "backlinks": "Backlinks", "choices": "Mehrdeutiges Ziel auswählen", "tags": "Tags", "tagfiles": "Notizen mit Tag"}[m.panel]
 		if m.panel == "tagfiles" {

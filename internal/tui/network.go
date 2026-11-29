@@ -370,6 +370,10 @@ func (m *Model) onRefresh(msg refreshMsg) tea.Cmd {
 	if msg.activeChecked && msg.active != "" && msg.active == m.active && !msg.base.Equal(m.version) {
 		m.changes[filepath.ToSlash(msg.active)] = true
 	}
+	if msg.scanOK && m.panel == "kanban" {
+		cols := m.boardColumns()
+		m.selected = min(m.selected, max(0, len(cols[m.boardColumn])-1))
+	}
 	if msg.scanOK && (m.panel == "tags" || m.panel == "tagfiles") {
 		selected := m.selected
 		if m.panel == "tags" {
