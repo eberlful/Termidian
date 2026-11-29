@@ -166,6 +166,24 @@ func (m *Model) open(path string) tea.Cmd {
 		return loadMsg{id: id, path: path, content: content, raw: string(data), version: version, err: err}
 	}
 }
+
+// previewTree loads the highlighted note without moving focus to the reader.
+// Never replace an editor buffer or interfere with an operation in progress.
+func (m *Model) previewTree() tea.Cmd {
+	if m.focus != 0 || m.editing || m.saving || m.creating || m.external {
+		return nil
+	}
+	entries := m.treeEntries()
+	if m.treeSelected < 0 || m.treeSelected >= len(entries) {
+		return nil
+	}
+	entry := entries[m.treeSelected]
+	if entry.dir || entry.path == m.pending || (m.pending == "" && entry.path == m.active) {
+		return nil
+	}
+	return m.open(entry.path)
+}
+
 func (m Model) sidebarWidth() int {
 	return min(30, m.width/3)
 }
@@ -342,6 +360,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.panel == "full" {
 			return m, tea.Batch(watchCmd, m.fullSearch())
+		}
+		if m.active == "" && m.pending == "" {
+			return m, tea.Batch(watchCmd, m.previewTree())
 		}
 		return m, watchCmd
 	case watchMsg:
@@ -808,6 +829,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.help {
 				if m.focus == 0 && m.treeSelected+1 < len(m.treeEntries()) {
 					m.treeSelected++
+					return m, m.previewTree()
 				} else if m.focus == 1 {
 					m.viewport.LineDown(1)
 				}
@@ -816,6 +838,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.help {
 				if m.focus == 0 && m.treeSelected > 0 {
 					m.treeSelected--
+					return m, m.previewTree()
 				} else if m.focus == 1 {
 					m.viewport.LineUp(1)
 				}

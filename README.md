@@ -33,7 +33,7 @@ Alternativ `go build ./cmd/termidian` ausführen und die erzeugte Anwendung mit 
 
 ## Bedienung
 
-- `j`/`k` oder Pfeiltasten: im Dateibaum navigieren bzw. in der Leseansicht scrollen; `Enter` öffnet die ausgewählte Datei.
+- `j`/`k` oder Pfeiltasten: im Dateibaum navigieren bzw. in der Leseansicht scrollen. Markierte Markdown-Dateien erscheinen direkt als Vorschau; `Enter` wechselt zur Leseansicht der Datei.
 - `Tab` oder `Shift+Tab`: Fokus zwischen Dateibaum und Leseansicht wechseln. Bei schmalen Terminals wird nur der fokussierte Bereich angezeigt.
 - `Ctrl+O`: unscharfe Dateisuche (Zeichen in Reihenfolge); Pfeiltasten und `Enter` wählen, `Esc` schließt.
 - `Ctrl+F`: Volltextsuche, optional mit einem exakten Tagfilter wie `wort #projekt` oder nur `#projekt`. Treffer enthalten Datei, Zeile und Ausschnitt; `Enter` öffnet die Datei.

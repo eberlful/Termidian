@@ -108,9 +108,9 @@ func TestExternalEditorAndTerminalRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	waitFor("Notizen")
-	send("\r")
+	// The initially highlighted note is already loaded as a preview.
 	waitFor("Geöffnet:")
+	send("\r")
 	send("\x10")
 	send("Externer Editor")
 	time.Sleep(150 * time.Millisecond)
