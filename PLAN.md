@@ -289,14 +289,18 @@ Prüfstand: Parser-, Index-, Modell- und Watcher-Tests einschließlich atomarer 
 
 ### Etappe 5 – Release
 
-- [ ] TOML-Konfiguration und Themes abschließen.
-- [ ] Kleine Terminalfenster, lange Zeilen und Unicode-Darstellung prüfen.
-- [ ] Verhalten mit mehreren Tausend Notizen messen und Engpässe beheben.
-- [ ] Native Tests unter Linux und macOS ausführen.
-- [ ] Release-Builds für alle vier Zielplattformen einrichten.
-- [ ] Archive und Prüfsummen mit GoReleaser erzeugen.
-- [ ] Installation, Bedienung und Kompatibilitätsgrenzen dokumentieren.
-- [ ] MVP-Abnahmekriterien vollständig prüfen.
+- [x] TOML-Konfiguration und Themes abschließen.
+- [x] Kleine Terminalfenster, lange Zeilen und Unicode-Darstellung prüfen.
+- [x] Verhalten mit mehreren Tausend Notizen messen und Engpässe beheben.
+- [ ] Native Tests unter Linux und macOS ausführen. (Linux AMD64 ausgeführt; macOS-CI eingerichtet, hier nicht ausgeführt.)
+- [x] Release-Builds für alle vier Zielplattformen einrichten.
+- [x] Archive und Prüfsummen mit GoReleaser erzeugen.
+- [x] Installation, Bedienung und Kompatibilitätsgrenzen dokumentieren.
+- [ ] MVP-Abnahmekriterien vollständig prüfen. (Native macOS-Laufzeittests und tatsächlicher Release stehen noch aus.)
+
+Prüfstand: Linux AMD64: Formatierung, Vet, Tests, Race-Tests, PTY-Test mit externem Editor und Terminalwiederherstellung erfolgreich. GoReleaser 2.20.3 validiert; zwei lokale Snapshot-Builds erzeugten jeweils vier Archive mit identischen, erfolgreich verifizierten SHA-256-Prüfsummen. Kein Release veröffentlicht; die GitHub-Actions-Workflows wurden hier nicht ausgeführt. macOS und ARM64 wurden gebaut, aber nicht nativ ausgeführt.
+
+Synthetische Messung auf Linux AMD64 (Ryzen 5 7500X3D, 5.000 kleine Notizen, warme Dateisystem-Caches): initiales Einlesen/Indexieren ca. 85 ms, Volltextsuche ca. 0,95 ms, Dateibaumansicht ca. 0,46 ms pro Aufruf. Die Backlink-Suche wurde von einem quadratischen Suchlauf (ein Durchlauf ca. 263 ms) auf einen linearen Durchlauf (ca. 0,47 ms) reduziert. Die Werte sind lokale Momentaufnahmen, keine Zusicherung für reale Vaults. Benchmarks liegen in `internal/index` und `internal/tui`.
 
 **Abnahme:** Reproduzierbar konfigurierter Release-Prozess, erfolgreiche Builds für alle Zielplattformen und dokumentierter, getesteter Kernablauf.
 

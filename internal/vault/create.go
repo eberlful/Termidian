@@ -41,7 +41,7 @@ func (v *Vault) CreateNote(path string) error {
 
 // CreateDir creates exactly one directory; it never follows or overwrites a link.
 func (v *Vault) CreateDir(path string) error {
-	if !filepath.IsLocal(path) || filepath.Clean(path) != path || v.ignoredName(filepath.Base(path)) {
+	if !filepath.IsLocal(path) || filepath.Clean(path) != path || v.ignoredDir(filepath.Base(path)) {
 		return fmt.Errorf("ungültiger Ordnerpfad %q", path)
 	}
 	dir, err := v.open(filepath.Dir(path), true)

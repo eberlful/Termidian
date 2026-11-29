@@ -50,13 +50,20 @@ func (x *Index) Snapshot() []Document {
 // Resolve resolves vault-root-relative paths exactly, or matches all base names
 // for pathless targets. It never chooses between duplicate base names. #fragment
 // targets and unsafe or absolute paths are unsupported and return no matches.
-func Resolve(target string, docs []Document) []string {
+func normalizedTarget(target string) string {
 	target = strings.TrimSpace(target)
 	if target == "" || strings.ContainsAny(target, "#\\") || strings.HasPrefix(target, "/") || path.Clean(target) != target || target == "." || target == ".." || strings.HasPrefix(target, "../") {
-		return nil
+		return ""
 	}
 	if !strings.EqualFold(path.Ext(target), ".md") {
 		target += ".md"
+	}
+	return target
+}
+func Resolve(target string, docs []Document) []string {
+	target = normalizedTarget(target)
+	if target == "" {
+		return nil
 	}
 	var matches []string
 	for _, d := range docs {
@@ -75,17 +82,25 @@ func Resolve(target string, docs []Document) []string {
 // Backlinks returns each source at most once. Ambiguous links count for every
 // matching target rather than arbitrarily selecting one of them.
 func Backlinks(target string, docs []Document) []string {
+	exists := false
+	for _, d := range docs {
+		if d.Path == target {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		return nil
+	}
 	var result []string
 	for _, d := range docs {
 		for _, link := range d.Links {
-			for _, match := range Resolve(link.Target, docs) {
-				if match == target {
-					result = append(result, d.Path)
-					goto next
-				}
+			resolved := normalizedTarget(link.Target)
+			if resolved != "" && ((strings.Contains(resolved, "/") && resolved == target) || (!strings.Contains(resolved, "/") && resolved == path.Base(target))) {
+				result = append(result, d.Path)
+				break
 			}
 		}
-	next:
 	}
 	return result
 }

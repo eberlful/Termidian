@@ -2,9 +2,24 @@
 
 Eine Obsidian-inspirierte Terminal-Anwendung für lokale Markdown-Notizen, derzeit im Aufbau. Notizen können gelesen, bearbeitet, durchsucht und über Wiki-Links verknüpft werden; vollständige Obsidian-Kompatibilität wird nicht versprochen.
 
-## Start
+## Installation und Start
 
-Voraussetzung ist Go 1.27.4 oder neuer. Die ursprünglich im Modul angegebene Version ist laut offizieller Go-Downloadliste stabil; sie wurde für die Entwicklung temporär installiert, da lokal keine Go-Toolchain vorhanden war.
+Für den Bau aus dem Quelltext ist Go 1.27.4 oder neuer erforderlich. Die ursprünglich im Modul angegebene Version ist laut offizieller Go-Downloadliste stabil; sie wurde für die Entwicklung temporär installiert, da lokal keine Go-Toolchain vorhanden war.
+
+Alternativ kann nach Veröffentlichung eines Releases das passende `tar.gz` für `linux` oder `darwin` und `amd64` oder `arm64` aus den [GitHub-Releases](https://github.com/eberlful/Termidian/releases) heruntergeladen werden. Beispiel für Linux AMD64 (`VERSION` durch ein veröffentlichtes Tag ersetzen):
+
+```sh
+VERSION=v1.0.0
+ARCHIVE="termidian_${VERSION#v}_linux_amd64.tar.gz"
+BASE="https://github.com/eberlful/Termidian/releases/download/$VERSION"
+curl -fLO "$BASE/$ARCHIVE"
+curl -fLO "$BASE/checksums.txt"
+awk -v name="$ARCHIVE" '$2 == name {print}' checksums.txt | shasum -a 256 -c - && \
+  tar -xzf "$ARCHIVE" && \
+  ./termidian /pfad/zum/vault
+```
+
+Das Beispiel setzt ein tatsächlich veröffentlichtes Release voraus. Für macOS bzw. ARM64 die Plattform im Archivnamen anpassen. Das Archiv enthält das ausführbare Programm und diese README.
 
 ```sh
 go run ./cmd/termidian /pfad/zum/vault
@@ -29,7 +44,18 @@ Alternativ `go build ./cmd/termidian` ausführen und die erzeugte Anwendung mit 
 - **Externer Editor** in der Palette startet `$EDITOR` mit einer privaten temporären Kopie und pausiert dabei die TUI. Das Ergebnis wird anschließend in den eingebauten Editor übernommen und muss explizit gespeichert werden. `$EDITOR` kann Argumente und Anführungszeichen enthalten, wird aber nicht durch eine Shell ausgeführt. Bei Prozessfehlern oder nicht darstellbarem Ergebnis bleibt die Kopie erhalten; ihr Pfad wird angezeigt.
 - `PgUp`/`PgDn`: seitenweise in der Leseansicht scrollen.
 
-Markdown-Dateien (`.md`, unabhängig von Groß-/Kleinschreibung) werden rekursiv angezeigt. Versteckte Dateien und Ordner, darunter `.obsidian`, sowie symbolische Links innerhalb des Vaults werden übersprungen. Der Vault-Startpfad selbst darf kein symbolischer Link sein; seine übergeordneten Komponenten werden vom Betriebssystem aufgelöst. Fehler beim Lesen einzelner Ordner oder Dateien erscheinen in der Statuszeile. Noch nicht sichtbare leere Ordner werden nicht angezeigt. Konfigurierbare Ignorierregeln und Themes folgen später.
+Markdown-Dateien (`.md`, unabhängig von Groß-/Kleinschreibung) werden rekursiv angezeigt. Versteckte Dateien und Ordner, darunter `.obsidian`, sowie symbolische Links innerhalb des Vaults werden übersprungen. Der Vault-Startpfad selbst darf kein symbolischer Link sein; seine übergeordneten Komponenten werden vom Betriebssystem aufgelöst. Fehler beim Lesen einzelner Ordner oder Dateien erscheinen in der Statuszeile. Noch nicht sichtbare leere Ordner werden nicht angezeigt.
+
+## Konfiguration
+
+Termidian liest beim Start optional `termidian/config.toml` unter `os.UserConfigDir`: unter Linux typischerweise `$XDG_CONFIG_HOME/termidian/config.toml` bzw. `~/.config/termidian/config.toml`, unter macOS `~/Library/Application Support/termidian/config.toml`. Ohne Datei gelten die unten gezeigten Standardwerte; Termidian erstellt keine Konfiguration ungefragt und schreibt keine Konfiguration in den Vault.
+
+```toml
+theme = "dark"       # dark, light oder notty (Markdown ohne Farben)
+ignore_dirs = []      # z. B. ["Archiv", "node_modules"]
+```
+
+`ignore_dirs` enthält Ordnernamen, keine Pfade oder Glob-Muster. Namen gelten auf jeder Ebene des Vaults; zum Schutz auf Dateisystemen mit abweichender Groß-/Kleinschreibung und Unicode-Normalisierung werden sie konservativ unabhängig von Groß-/Kleinschreibung und Unicode-Normalform verglichen. Versteckte Ordner und Dateien, insbesondere `.obsidian`, werden immer ignoriert. Die Regeln gelten sowohl für den Dateizugriff als auch für die Dateisystemüberwachung. Änderungen an der Konfiguration erfordern einen Neustart; unbekannte Schlüssel und ungültige Werte werden mit einem Fehler gemeldet.
 
 ### Datensicherheit und aktuelle Grenzen
 
@@ -49,6 +75,16 @@ go test -race ./...
 go build ./cmd/termidian
 ```
 
-Der Dateizugriff verwendet Unix-`openat` mit `O_NOFOLLOW` für jede Komponente und ist auf Linux und macOS ausgerichtet. Die CI-Konfiguration enthält Tests für beide Plattformen; Cross-Compilation ersetzt keine nativen Laufzeittests.
+Der Dateizugriff verwendet Unix-`openat` mit `O_NOFOLLOW` für jede Komponente und ist auf Linux und macOS ausgerichtet. Die CI-Konfiguration führt Tests einschließlich PTY- und Race-Tests auf Linux und macOS aus. Lokal wurden Linux AMD64 nativ getestet und alle vier Zielplattformen gebaut; macOS und ARM64 wurden lokal nicht nativ ausgeführt. Cross-Compilation ersetzt keine nativen Laufzeittests.
+
+Ein Tag der Form `v*` startet `.github/workflows/release.yml`. GoReleaser 2.20.3 baut CGO-freie Archive für Linux und macOS auf AMD64 und ARM64 und erzeugt `checksums.txt`. Lokal lässt sich der Prozess mit installiertem [GoReleaser 2.20.3](https://goreleaser.com/install/) ohne Veröffentlichung prüfen:
+
+```sh
+goreleaser check
+goreleaser release --snapshot --clean --skip=publish
+(cd dist && shasum -a 256 -c checksums.txt)
+```
+
+Die künstlichen Benchmarks für je 5.000 Notizen lassen sich mit `go test ./internal/index ./internal/tui -run '^$' -bench '5000' -benchmem` wiederholen. Sie ersetzen keine Messung mit einem realen Vault.
 
 Wiki-Link-Auflösung: `[[Notiz]]` sucht exakt und unter Beachtung der Groß-/Kleinschreibung nach diesem Dateinamen im gesamten Vault; `[[Ordner/Notiz]]` bezeichnet einen Pfad relativ zum Vault-Wurzelordner. Die Endung `.md` kann weggelassen werden. Mehrdeutige Namen liefern alle Treffer statt einer willkürlichen Auswahl; Backlinks für ein mehrdeutiges Ziel erscheinen bei allen passenden Notizen. Überschriftenlinks mit `#` werden weder aufgelöst noch als Dateien angelegt. Die Erkennung ignoriert Wiki-Links und Tags in Inline-Code und Codeblöcken. Der Index liegt ausschließlich im Arbeitsspeicher.

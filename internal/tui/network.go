@@ -20,6 +20,16 @@ type fullMsg struct {
 	id   uint64
 	hits []index.Hit
 }
+type navMsg struct {
+	id    uint64
+	panel string
+	items []item
+}
+type resolveMsg struct {
+	id      uint64
+	target  string
+	matches []string
+}
 type watchMsg struct {
 	batch watcher.Batch
 	ok    bool
@@ -148,24 +158,36 @@ func (m *Model) beginFullSearch() tea.Cmd {
 	m.input.Placeholder = "Text und optional #tag"
 	return tea.Batch(m.input.Focus(), m.fullSearch())
 }
-func (m *Model) showLinks() {
+func (m *Model) showLinks() tea.Cmd {
 	m.panel = "links"
 	m.selected = 0
 	m.items = nil
-	for _, l := range markdown.Parse([]byte(m.raw)).Links {
-		label := l.Label
-		if l.Embed {
-			label = "! " + label
+	m.navID++
+	id, raw := m.navID, m.raw
+	return func() tea.Msg {
+		var items []item
+		for _, l := range markdown.Parse([]byte(raw)).Links {
+			label := l.Label
+			if l.Embed {
+				label = "! " + label
+			}
+			items = append(items, item{label + " → " + l.Target, l.Target})
 		}
-		m.items = append(m.items, item{label + " → " + l.Target, l.Target})
+		return navMsg{id, "links", items}
 	}
 }
-func (m *Model) showBacklinks() {
+func (m *Model) showBacklinks() tea.Cmd {
 	m.panel = "backlinks"
 	m.selected = 0
 	m.items = nil
-	for _, p := range index.Backlinks(filepath.ToSlash(m.active), m.docs) {
-		m.items = append(m.items, item{p, p})
+	m.navID++
+	id, active, docs := m.navID, filepath.ToSlash(m.active), m.docs
+	return func() tea.Msg {
+		var items []item
+		for _, p := range index.Backlinks(active, docs) {
+			items = append(items, item{p, p})
+		}
+		return navMsg{id, "backlinks", items}
 	}
 }
 func (m *Model) follow(target string) tea.Cmd {
@@ -173,7 +195,11 @@ func (m *Model) follow(target string) tea.Cmd {
 		m.status = "Überschriftenlinks werden noch nicht unterstützt"
 		return nil
 	}
-	matches := index.Resolve(target, m.docs)
+	m.navID++
+	id, docs := m.navID, m.docs
+	return func() tea.Msg { return resolveMsg{id: id, target: target, matches: index.Resolve(target, docs)} }
+}
+func (m *Model) resolved(target string, matches []string) tea.Cmd {
 	switch len(matches) {
 	case 0:
 		if target == "" || strings.Contains(target, "\\") || strings.HasPrefix(target, "/") || path.Clean(target) != target || target == ".." || strings.HasPrefix(target, "../") {
@@ -248,7 +274,10 @@ func (m *Model) onRefresh(msg refreshMsg) tea.Cmd {
 		m.changes[filepath.ToSlash(msg.active)] = true
 	}
 	if m.panel == "backlinks" {
-		m.showBacklinks()
+		return tea.Batch(m.showBacklinks(), m.queueRefresh(nil))
+	}
+	if m.panel == "links" {
+		return tea.Batch(m.showLinks(), m.queueRefresh(nil))
 	}
 	if m.panel == "full" {
 		return tea.Batch(m.fullSearch(), m.queueRefresh(nil))

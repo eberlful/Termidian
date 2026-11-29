@@ -29,6 +29,24 @@ func waitFor(t *testing.T, w *Watcher, want string) {
 		}
 	}
 }
+func TestIgnoredDirectoriesNotWatched(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"SKIP", "keep"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := Open(root, "skip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for _, path := range w.raw.WatchList() {
+		if path == filepath.Join(root, "SKIP") {
+			t.Fatal("ignored directory watched")
+		}
+	}
+}
 func TestAtomicReplacementAndNewDirectory(t *testing.T) {
 	root := t.TempDir()
 	note := filepath.Join(root, "note.md")

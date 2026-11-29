@@ -108,10 +108,14 @@ func TestLinkResolutionAmbiguityAndMissing(t *testing.T) {
 	m := New()
 	m.docs = []index.Document{{Path: "a/X.md"}, {Path: "b/X.md"}}
 	m.panel = "links"
-	if cmd := m.follow("X"); cmd != nil || m.panel != "choices" || len(m.items) != 2 {
+	cmd := m.follow("X")
+	m = update(m, cmd())
+	if m.panel != "choices" || len(m.items) != 2 {
 		t.Fatalf("choices: %#v", m.items)
 	}
-	m.follow("missing")
+	m.panel = "links"
+	cmd = m.follow("missing")
+	m = update(m, cmd())
 	if m.missing != "missing.md" {
 		t.Fatal("missing target not confirmed")
 	}
@@ -120,7 +124,9 @@ func TestLinkResolutionAmbiguityAndMissing(t *testing.T) {
 	if m.missing != "" || !strings.Contains(m.status, "Überschriften") {
 		t.Fatal("heading treated as filename")
 	}
-	m.follow("../outside")
+	m.panel = "links"
+	cmd = m.follow("../outside")
+	m = update(m, cmd())
 	if m.missing != "" {
 		t.Fatal("traversal target allowed")
 	}
@@ -128,7 +134,9 @@ func TestLinkResolutionAmbiguityAndMissing(t *testing.T) {
 func TestMissingLinkRequiresConfirmation(t *testing.T) {
 	m, _, original := loadedEditor(t, "original")
 	m.editing = false
-	m.follow("Created")
+	m.panel = "links"
+	follow := m.follow("Created")
+	m = update(m, follow())
 	if m.missing != "Created.md" {
 		t.Fatal("no confirmation")
 	}
@@ -144,6 +152,18 @@ func TestMissingLinkRequiresConfirmation(t *testing.T) {
 	m = model.(Model)
 	if _, err := os.Stat(filepath.Join(filepath.Dir(original), "Created.md")); err != nil {
 		t.Fatal(err)
+	}
+}
+func TestStaleLinkResolutionDiscarded(t *testing.T) {
+	m := New()
+	m.panel = "links"
+	m.docs = []index.Document{{Path: "A.md"}}
+	old := m.follow("A")
+	m.navID++
+	model, cmd := m.Update(old())
+	m = model.(Model)
+	if cmd != nil || m.missing != "" || m.panel != "links" {
+		t.Fatal("stale link resolution applied")
 	}
 }
 func TestFullTextSearchResults(t *testing.T) {

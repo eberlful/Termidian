@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"golang.org/x/text/unicode/norm"
 )
 
 type Batch struct {
@@ -19,17 +20,21 @@ type Batch struct {
 type Watcher struct {
 	raw     *fsnotify.Watcher
 	root    string
+	ignored map[string]bool
 	output  chan Batch
 	done    chan struct{}
 	stopped chan struct{}
 }
 
-func Open(root string) (*Watcher, error) {
+func Open(root string, ignored ...string) (*Watcher, error) {
 	raw, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err
 	}
-	w := &Watcher{raw: raw, root: root, output: make(chan Batch, 16), done: make(chan struct{}), stopped: make(chan struct{})}
+	w := &Watcher{raw: raw, root: root, ignored: map[string]bool{}, output: make(chan Batch, 16), done: make(chan struct{}), stopped: make(chan struct{})}
+	for _, name := range ignored {
+		w.ignored[name] = true
+	}
 	if err = raw.Add(root); err != nil {
 		raw.Close()
 		return nil, err
@@ -39,6 +44,14 @@ func Open(root string) (*Watcher, error) {
 	}
 	go w.run()
 	return w, nil
+}
+func (w *Watcher) ignoredDir(name string) bool {
+	for ignored := range w.ignored {
+		if strings.EqualFold(norm.NFC.String(name), norm.NFC.String(ignored)) {
+			return true
+		}
+	}
+	return false
 }
 func (w *Watcher) Events() <-chan Batch { return w.output }
 func (w *Watcher) Close() error         { close(w.done); err := w.raw.Close(); <-w.stopped; return err }
@@ -52,7 +65,7 @@ func (w *Watcher) addDirs() error {
 			}
 			return nil
 		}
-		if path != w.root && (strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0) {
+		if path != w.root && (strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0 || (entry.IsDir() && w.ignoredDir(entry.Name()))) {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -111,8 +124,9 @@ func (w *Watcher) run() {
 				continue
 			}
 			hidden := false
-			for _, part := range strings.Split(rel, string(filepath.Separator)) {
-				if part != "." && strings.HasPrefix(part, ".") {
+			parts := strings.Split(rel, string(filepath.Separator))
+			for i, part := range parts {
+				if (part != "." && strings.HasPrefix(part, ".")) || (i < len(parts)-1 && w.ignoredDir(part)) {
 					hidden = true
 					break
 				}

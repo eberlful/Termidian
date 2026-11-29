@@ -8,6 +8,10 @@
 *.so
 *.dylib
 
+# Local builds and GoReleaser output
+/termidian
+/dist/
+
 # Test binary, built with `go test -c`
 *.test
 

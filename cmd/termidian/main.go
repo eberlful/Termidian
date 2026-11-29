@@ -5,6 +5,7 @@ import (
 	"os"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/eberlful/Termidian/internal/config"
 	"github.com/eberlful/Termidian/internal/tui"
 	"github.com/eberlful/Termidian/internal/vault"
 	"github.com/eberlful/Termidian/internal/watcher"
@@ -18,17 +19,25 @@ func run() error {
 	if len(os.Args) == 2 {
 		path = os.Args[1]
 	}
-	v, err := vault.Open(path, nil)
+	configPath, err := config.DefaultPath()
+	if err != nil {
+		return fmt.Errorf("Konfigurationsverzeichnis: %w", err)
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	v, err := vault.Open(path, cfg.IgnoreDirs)
 	if err != nil {
 		return err
 	}
 	defer v.Close()
-	w, err := watcher.Open(v.Path())
+	w, err := watcher.Open(v.Path(), cfg.IgnoreDirs...)
 	if err != nil {
 		return fmt.Errorf("Dateiüberwachung: %w", err)
 	}
 	defer w.Close()
-	_, err = tea.NewProgram(tui.New(v).WithWatcher(w), tea.WithAltScreen()).Run()
+	_, err = tea.NewProgram(tui.New(v).WithTheme(cfg.Theme).WithWatcher(w), tea.WithAltScreen()).Run()
 	return err
 }
 func main() {

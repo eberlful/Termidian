@@ -62,8 +62,8 @@ type Model struct {
 	raw, dialog, afterSave, create, recovery     string
 	editing, saving, creating, external          bool
 	files, results                               []string
-	active, pending, status                      string
-	loadID, searchID, listID                     uint64
+	active, pending, status, theme               string
+	loadID, searchID, listID, navID              uint64
 	watch                                        *watcher.Watcher
 	watchStarted                                 bool
 	docs                                         []index.Document
@@ -80,12 +80,13 @@ func New(v ...*vault.Vault) Model {
 	editor := textarea.New()
 	editor.CharLimit = 0
 	editor.ShowLineNumbers = false
-	m := Model{input: input, viewport: viewport.New(1, 1), editor: editor}
+	m := Model{input: input, viewport: viewport.New(1, 1), editor: editor, theme: "dark"}
 	if len(v) > 0 {
 		m.vault = v[0]
 	}
 	return m
 }
+func (m Model) WithTheme(theme string) Model         { m.theme = theme; return m }
 func (m Model) WithWatcher(w *watcher.Watcher) Model { m.watch = w; return m }
 func (m Model) Init() tea.Cmd {
 	if m.vault == nil {
@@ -147,6 +148,7 @@ func (m *Model) open(path string) tea.Cmd {
 	id := m.loadID
 	v := m.vault
 	width := m.readerWidth()
+	theme := m.theme
 	m.pending = path
 	m.status = "Lade " + path + " …"
 	return func() tea.Msg {
@@ -154,7 +156,7 @@ func (m *Model) open(path string) tea.Cmd {
 		if err != nil {
 			return loadMsg{id: id, path: path, err: err}
 		}
-		renderer, err := glamour.NewTermRenderer(glamour.WithStandardStyle("dark"), glamour.WithWordWrap(max(1, width)))
+		renderer, err := glamour.NewTermRenderer(glamour.WithStandardStyle(theme), glamour.WithWordWrap(max(1, width)))
 		if err != nil {
 			return loadMsg{id: id, path: path, err: err}
 		}
@@ -338,6 +340,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(waitWatcher(m.watch), m.queueRefresh(msg.batch.Paths))
 	case refreshMsg:
 		return m, m.onRefresh(msg)
+	case navMsg:
+		if msg.id == m.navID && m.panel == msg.panel {
+			m.items = msg.items
+			m.selected = 0
+		}
+		return m, nil
+	case resolveMsg:
+		if msg.id == m.navID && m.panel == "links" {
+			return m, m.resolved(msg.target, msg.matches)
+		}
+		return m, nil
 	case fullMsg:
 		if msg.id == m.searchID && m.panel == "full" {
 			m.items = nil
@@ -401,7 +414,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.viewport.GotoTop()
 		m.status = "Geöffnet: " + msg.path
 		if m.panel == "links" {
-			m.showLinks()
+			return m, tea.Batch(m.showLinks(), m.queueRefresh(nil))
 		}
 		return m, m.queueRefresh(nil)
 	case externalPreparedMsg:
@@ -634,12 +647,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, m.beginFullSearch()
 					case "links":
 						if m.active != "" {
-							m.showLinks()
+							return m, m.showLinks()
 						}
 						return m, nil
 					case "backlinks":
 						if m.active != "" {
-							m.showBacklinks()
+							return m, m.showBacklinks()
 						}
 						return m, nil
 					case "reload":
@@ -731,11 +744,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.beginFullSearch()
 		case "l":
 			if m.focus == 1 && m.active != "" {
-				m.showLinks()
+				return m, m.showLinks()
 			}
 		case "b":
 			if m.focus == 1 && m.active != "" {
-				m.showBacklinks()
+				return m, m.showBacklinks()
 			}
 		case "e":
 			if m.focus == 1 {
@@ -830,7 +843,13 @@ func (m Model) View() string {
 	if m.vault != nil {
 		name = " · " + m.vault.Name()
 	}
-	title := lipgloss.NewStyle().Bold(true).Render("Termidian" + name)
+	titleStyle := lipgloss.NewStyle().Bold(true)
+	if m.theme == "dark" {
+		titleStyle = titleStyle.Foreground(lipgloss.Color("12"))
+	} else if m.theme == "light" {
+		titleStyle = titleStyle.Foreground(lipgloss.Color("4"))
+	}
+	title := titleStyle.Render("Termidian" + name)
 	status := m.status
 	if m.conflict != "" {
 		status = "KONFLIKT: " + m.conflict + " · " + status

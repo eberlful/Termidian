@@ -56,6 +56,34 @@ func TestListReadAndBoundaries(t *testing.T) {
 		}
 	}
 }
+func TestIgnoreDirectoriesNotFiles(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "ignored/hidden.md", "hidden")
+	put(t, root, "GRÜSSE/hidden.md", "hidden")
+	put(t, root, "folder/ignored.md", "file")
+	put(t, root, "ignored.md/hidden.md", "hidden")
+	v, err := Open(root, []string{"ignored", "ignored.md", "Gru\u0308sse"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	files, err := v.List()
+	if err != nil || !reflect.DeepEqual(files, []string{"folder/ignored.md"}) {
+		t.Fatalf("files: %v %v", files, err)
+	}
+	if _, err := v.Read("GRÜSSE/hidden.md"); err == nil {
+		t.Fatal("case/Unicode variant readable")
+	}
+	if _, err := v.Read("ignored/hidden.md"); err == nil {
+		t.Fatal("ignored directory readable")
+	}
+	if _, err := v.Read("folder/ignored.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CreateDir("ignored"); err == nil {
+		t.Fatal("created ignored directory")
+	}
+}
 func TestInvalidAndEmpty(t *testing.T) {
 	root := t.TempDir()
 	if _, err := Open(filepath.Join(root, "missing"), nil); err == nil {

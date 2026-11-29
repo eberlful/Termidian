@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/unicode/norm"
 )
 
 type Vault struct {
@@ -48,7 +49,18 @@ func Open(path string, ignored []string) (*Vault, error) {
 func (v *Vault) Close() error                 { return v.root.Close() }
 func (v *Vault) Name() string                 { return v.name }
 func (v *Vault) Path() string                 { return v.path }
-func (v *Vault) ignoredName(name string) bool { return strings.HasPrefix(name, ".") || v.ignored[name] }
+func (v *Vault) ignoredName(name string) bool { return strings.HasPrefix(name, ".") }
+func (v *Vault) ignoredDir(name string) bool {
+	if v.ignoredName(name) {
+		return true
+	}
+	for ignored := range v.ignored {
+		if strings.EqualFold(norm.NFC.String(name), norm.NFC.String(ignored)) {
+			return true
+		}
+	}
+	return false
+}
 
 // open opens every component relative to the anchored directory descriptor.
 // O_NOFOLLOW prevents even concurrent symlink replacement from being followed.
@@ -65,7 +77,7 @@ func (v *Vault) open(path string, directory bool) (*os.File, error) {
 	}
 	parts := strings.Split(path, string(filepath.Separator))
 	for i, part := range parts {
-		if v.ignoredName(part) {
+		if v.ignoredName(part) || ((i < len(parts)-1 || directory) && v.ignoredDir(part)) {
 			unix.Close(fd)
 			return nil, fmt.Errorf("ignorierter Pfad %q", path)
 		}
@@ -124,7 +136,7 @@ func (v *Vault) List() ([]string, error) {
 			return
 		}
 		for _, e := range entries {
-			if v.ignoredName(e.Name()) || e.Type()&os.ModeSymlink != 0 {
+			if v.ignoredName(e.Name()) || (e.IsDir() && v.ignoredDir(e.Name())) || e.Type()&os.ModeSymlink != 0 {
 				continue
 			}
 			name := e.Name()

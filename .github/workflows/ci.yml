@@ -17,4 +17,11 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test ./...
+      - run: go test -race ./...
       - run: go build ./cmd/termidian
+      - name: Cross-build supported targets
+        if: runner.os == 'Linux'
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -o "$RUNNER_TEMP/termidian-${target%/*}-${target#*/}" ./cmd/termidian
+          done
